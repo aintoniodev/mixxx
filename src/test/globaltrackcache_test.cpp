@@ -3,7 +3,9 @@
 #include <QThread>
 #include <QtDebug>
 #include <atomic>
+#include <thread>
 
+#include "test/deadlocktest.h"
 #include "test/mixxxtest.h"
 #include "track/track.h"
 
@@ -234,4 +236,70 @@ TEST_F(GlobalTrackCacheTest, evictWhileMoving) {
     track1.reset();
 
     EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+}
+
+TEST_F(GlobalTrackCacheTest, discardIncompleteTrack) {
+    ASSERT_TRUE(GlobalTrackCacheLocker().isEmpty());
+
+    const auto testFileAccess = mixxx::FileAccess(
+            mixxx::FileInfo(getTestDir().filePath(kTestFile)));
+
+    const auto discard = [&testFileAccess] {
+        // The resolver owns the last reference when it goes out of scope
+        // without initializing the track id.
+        const auto resolver = GlobalTrackCacheResolver(testFileAccess);
+        EXPECT_EQ(GlobalTrackCacheLookupResult::Miss, resolver.getLookupResult());
+        EXPECT_TRUE(static_cast<bool>(resolver.getTrack()));
+    };
+    MIXXX_ASSERT_NO_DEADLOCK(discard);
+
+    discard();
+    EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+
+    // The same file can be resolved again
+    discard();
+    EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+}
+
+TEST_F(GlobalTrackCacheTest, discardIncompleteTrackWhileOtherThreadIsWaiting) {
+    ASSERT_TRUE(GlobalTrackCacheLocker().isEmpty());
+
+    const auto testFileAccess = mixxx::FileAccess(
+            mixxx::FileInfo(getTestDir().filePath(kTestFile)));
+    const TrackId trackId(QVariant(1));
+
+    const auto discardWhileWaiting = [&testFileAccess, &trackId] {
+        for (int i = 0; i < 200; ++i) {
+            std::atomic<bool> discarded = false;
+            std::atomic<bool> started = false;
+            std::thread worker;
+            {
+                const auto resolver = GlobalTrackCacheResolver(testFileAccess, trackId);
+                EXPECT_TRUE(static_cast<bool>(resolver.getTrack()));
+                worker = std::thread([&testFileAccess, &trackId, &discarded, &started] {
+                    started = true;
+                    // Blocks until the incomplete track has been discarded
+                    const auto resolver = GlobalTrackCacheResolver(testFileAccess, trackId);
+                    EXPECT_TRUE(discarded.load());
+                    // Either the discarded track or a new one, but never
+                    // a track that has already been evicted.
+                    const TrackPointer pTrack = resolver.getTrack();
+                    ASSERT_TRUE(static_cast<bool>(pTrack));
+                    EXPECT_EQ(trackId, pTrack->getId());
+                    EXPECT_FALSE(pTrack->signalsBlocked());
+                    pTrack->setTitle(QStringLiteral("title"));
+                });
+                while (!started) {
+                    std::this_thread::yield();
+                }
+                discarded = true;
+            }
+            worker.join();
+            // Evict the track that has been released by the worker thread
+            QCoreApplication::processEvents();
+            EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+        }
+    };
+    MIXXX_ASSERT_NO_DEADLOCK(discardWhileWaiting);
+    discardWhileWaiting();
 }

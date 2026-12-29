@@ -1,14 +1,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "test/deadlocktest.h"
 #include "test/librarytest.h"
+#include "track/globaltrackcache.h"
 #include "track/track.h"
 
 using ::testing::UnorderedElementsAre;
 
 class TrackDAOTest : public LibraryTest {
 };
-
 
 TEST_F(TrackDAOTest, detectMovedTracks) {
     TrackDAO& trackDAO = internalCollection()->getTrackDAO();
@@ -156,3 +157,33 @@ TEST_F(TrackDAOTest, deletingHistoryPlaylistsUpdatesPlayCounter) {
     ASSERT_TRUE(query.next());
     EXPECT_EQ(0, query.value(0).toInt());
 }
+
+#ifndef MIXXX_DEBUG_ASSERTIONS_FATAL
+// Failed queries trigger a debug assertion
+TEST_F(TrackDAOTest, getOrAddTrackWhenInsertFails) {
+    const QString location = getTestDir().filePath(
+            QStringLiteral("id3-test-data/cover-test-png.mp3"));
+
+    QSqlQuery query(dbConnection());
+    ASSERT_TRUE(query.exec(QStringLiteral(
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON library "
+            "BEGIN SELECT RAISE(ABORT, 'rejected by test'); END")));
+
+    const auto addTrack = [&] {
+        EXPECT_EQ(nullptr, getOrAddTrackByLocation(location));
+    };
+    MIXXX_ASSERT_NO_DEADLOCK(addTrack);
+    addTrack();
+
+    // Neither the cache nor the database must contain any leftovers
+    EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+    EXPECT_TRUE(internalCollection()->getTrackDAO().getAllTrackLocations().isEmpty());
+
+    // Adding the same file succeeds as soon as the database accepts it
+    ASSERT_TRUE(query.exec(QStringLiteral("DROP TRIGGER reject_insert")));
+    const TrackPointer pTrack = getOrAddTrackByLocation(location);
+    ASSERT_TRUE(pTrack);
+    EXPECT_TRUE(pTrack->getId().isValid());
+    EXPECT_FALSE(pTrack->getTitle().isEmpty());
+}
+#endif

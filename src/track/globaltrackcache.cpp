@@ -176,13 +176,16 @@ GlobalTrackCacheResolver::GlobalTrackCacheResolver(
 GlobalTrackCacheResolver::~GlobalTrackCacheResolver() {
     if (m_pInstance) {
         // Temporarily obtain the lock to guard access to m_isTrackCompleted.
-        // Will be released by the parent class destructor
-        // ~GlobalTrackCacheLocker().
         m_pInstance->m_mutex.lock();
         // Only one GlobalTrackCacheResolver has access to the unique
         // incomplete Track. Others are suspended during construction.
         // This call wakes them up.
         m_pInstance->discardIncompleteTrack();
+        // m_strongPtr might be the last reference to the track, e.g. if the
+        // track could not be added to the database. Evicting the track locks
+        // the cache again. The lock must therefore be released before the
+        // members are destroyed and not by ~GlobalTrackCacheLocker().
+        unlockCache();
     }
 }
 

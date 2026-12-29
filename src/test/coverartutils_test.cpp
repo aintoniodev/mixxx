@@ -1,6 +1,8 @@
 #include "library/coverartutils.h"
 
+#include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QTemporaryDir>
 
 #include "library/coverartcache.h"
@@ -309,4 +311,82 @@ TEST_F(CoverArtUtilTest, searchImage) {
     foreach (QString loc, extraCovers) {
         QFile::remove(loc);
     }
+}
+
+class AddTracksCoverTest : public LibraryTest {
+  protected:
+    void SetUp() override {
+        ASSERT_TRUE(m_dir.isValid());
+        ASSERT_TRUE(QDir(m_dir.path()).mkpath("a"));
+        ASSERT_TRUE(QDir(m_dir.path()).mkpath("b"));
+    }
+
+    /// Creates an audio file without embedded cover art
+    mixxx::FileInfo createFile(const QString& fileName) {
+        const QString path = m_dir.filePath(fileName);
+        EXPECT_TRUE(QFile::copy(
+                getTestDir().filePath(QStringLiteral("id3-test-data/empty.mp3")), path));
+        return mixxx::FileInfo(path);
+    }
+
+    void createCover(const QString& fileName, Qt::GlobalColor color) {
+        QImage image(8, 8, QImage::Format_RGB32);
+        image.fill(color);
+        EXPECT_TRUE(image.save(m_dir.filePath(fileName)));
+    }
+
+    /// Adds all files at once and returns the file names of their covers
+    QStringList addTracks(const QList<mixxx::FileInfo>& files) {
+        const auto trackIds = internalCollection()->getTrackDAO().resolveTrackIds(
+                files, TrackDAO::ResolveTrackIdFlag::AddMissing);
+        EXPECT_EQ(files.size(), trackIds.size());
+        QStringList covers;
+        for (const auto& trackId : trackIds) {
+            const auto pTrack = trackCollectionManager()->getTrackById(trackId);
+            EXPECT_TRUE(pTrack);
+            const auto coverInfo = pTrack->getCoverInfo();
+            EXPECT_EQ(CoverInfo::GUESSED, coverInfo.source);
+            EXPECT_EQ(coverInfo.coverLocation.isEmpty() ? CoverInfo::NONE : CoverInfo::FILE,
+                    coverInfo.type);
+            covers.append(coverInfo.coverLocation);
+        }
+        return covers;
+    }
+
+    QTemporaryDir m_dir;
+};
+
+TEST_F(AddTracksCoverTest, findsCoversOfEachFolder) {
+    createCover("a/1.png", Qt::red);
+    createCover("a/cover.png", Qt::green);
+    createCover("b/front.png", Qt::blue);
+
+    // Switch back and forth between folders
+    EXPECT_EQ((QStringList{"1.png", "front.png", "cover.png", "cover.png", "front.png", QString()}),
+            addTracks({createFile("a/1.mp3"),
+                    createFile("b/1.mp3"),
+                    createFile("a/2.mp3"),
+                    createFile("a/3.mp3"),
+                    createFile("b/2.mp3"),
+                    createFile("3.mp3")}));
+}
+
+TEST_F(AddTracksCoverTest, findsCoverAddedLater) {
+    EXPECT_EQ((QStringList{QString(), QString()}),
+            addTracks({createFile("a/1.mp3"), createFile("a/2.mp3")}));
+
+    // Same folder as before
+    createCover("a/cover.png", Qt::red);
+    EXPECT_EQ(QStringList{"cover.png"}, addTracks({createFile("a/3.mp3")}));
+
+    // Existing tracks can reload their cover
+    const auto pTrack = trackCollectionManager()->getTrackByRef(
+            TrackRef::fromFilePath(m_dir.filePath("a/1.mp3")));
+    ASSERT_TRUE(pTrack);
+    CoverInfoGuesser().guessAndSetCoverInfoForTrack(pTrack);
+    EXPECT_EQ("cover.png", pTrack->getCoverInfo().coverLocation);
+
+    // The cover is gone again
+    ASSERT_TRUE(QFile::remove(m_dir.filePath("a/cover.png")));
+    EXPECT_EQ(QStringList{QString()}, addTracks({createFile("a/4.mp3")}));
 }

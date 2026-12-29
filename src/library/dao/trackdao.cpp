@@ -511,6 +511,8 @@ void TrackDAO::addTracksPrepare() {
 
     m_pQueryLibrarySelect->prepare("SELECT location, id, mixxx_deleted from library "
             "WHERE location=:location");
+
+    m_pCoverInfoGuesser = std::make_unique<CoverInfoGuesser>();
 }
 
 void TrackDAO::addTracksFinish(bool rollback) {
@@ -527,6 +529,7 @@ void TrackDAO::addTracksFinish(bool rollback) {
     m_pQueryLibraryInsert.reset();
     m_pQueryLibrarySelect.reset();
     m_pTransaction.reset();
+    m_pCoverInfoGuesser.reset();
 
     emit tracksAdded(m_tracksAddedSet);
     m_tracksAddedSet.clear();
@@ -905,7 +908,8 @@ TrackPointer TrackDAO::addTracksAddFile(
     // from the file.
     SoundSourceProxy(pTrack).updateTrackFromSource(
             SoundSourceProxy::UpdateTrackFromSourceMode::Once,
-            SyncTrackMetadataParams::readFromUserSettings(*m_pConfig));
+            SyncTrackMetadataParams::readFromUserSettings(*m_pConfig),
+            m_pCoverInfoGuesser.get());
     if (!pTrack->checkSourceSynchronized()) {
         kLogger.warning() << "addTracksAddFile:"
                           << "Failed to parse track metadata from file"

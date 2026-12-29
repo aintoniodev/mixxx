@@ -625,7 +625,8 @@ inline bool shouldImportSeratoTagsFromSource(
 
 SoundSourceProxy::UpdateTrackFromSourceResult SoundSourceProxy::updateTrackFromSource(
         UpdateTrackFromSourceMode mode,
-        const SyncTrackMetadataParams& syncParams) {
+        const SyncTrackMetadataParams& syncParams,
+        CoverInfoGuesser* pCoverInfoGuesser) {
     DEBUG_ASSERT(m_pTrack);
 
     if (getUrl().isEmpty()) {
@@ -858,8 +859,12 @@ SoundSourceProxy::UpdateTrackFromSourceResult SoundSourceProxy::updateTrackFromS
 
     if (pCoverImg) {
         // If the pointer is not null then the cover art should be guessed
+        CoverInfoGuesser localCoverInfoGuesser;
+        if (!pCoverInfoGuesser) {
+            pCoverInfoGuesser = &localCoverInfoGuesser;
+        }
         auto coverInfo =
-                CoverInfoGuesser().guessCoverInfo(
+                pCoverInfoGuesser->guessCoverInfo(
                         m_pTrack->getFileInfo(),
                         m_pTrack->getAlbum(),
                         *pCoverImg);

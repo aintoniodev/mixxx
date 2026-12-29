@@ -15,6 +15,7 @@
 #include "track/globaltrackcache.h"
 #include "util/class.h"
 
+class CoverInfoGuesser;
 class SqlTransaction;
 class PlaylistDAO;
 class AnalysisDao;
@@ -210,6 +211,10 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
     std::unique_ptr<QSqlQuery> m_pQueryLibraryUpdate;
     std::unique_ptr<QSqlQuery> m_pQueryLibrarySelect;
     std::unique_ptr<SqlTransaction> m_pTransaction;
+    // Lists each folder only once while adding multiple tracks. Must not
+    // outlive addTracksPrepare()/addTracksFinish(), otherwise cover files
+    // that have been added in the meantime would be missed.
+    std::unique_ptr<CoverInfoGuesser> m_pCoverInfoGuesser;
     int m_trackLocationIdColumn;
     int m_queryLibraryIdColumn;
     int m_queryLibraryMixxxDeletedColumn;

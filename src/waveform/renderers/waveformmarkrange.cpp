@@ -4,6 +4,7 @@
 #include <QtDebug>
 
 #include "skin/legacy/skincontext.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveformsignalcolors.h"
 #include "widget/wskincolor.h"
 
@@ -107,6 +108,13 @@ double WaveformMarkRange::end() const {
         end = m_markEndPointControl->get();
     }
     return end;
+}
+
+void WaveformMarkRange::appendDrawState(WaveformDrawState* pState) const {
+    pState->append(start());
+    pState->append(end());
+    pState->append(enabled());
+    pState->append(visible());
 }
 
 bool WaveformMarkRange::showDuration() const {

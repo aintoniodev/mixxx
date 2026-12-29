@@ -20,6 +20,7 @@ class allshader::WaveformRenderMarkRange final : public allshader::WaveformRende
     explicit WaveformRenderMarkRange(WaveformWidgetRenderer* waveformWidget);
 
     void setup(const QDomNode& node, const SkinContext& context) override;
+    void appendDrawState(WaveformDrawState* pState) const override;
 
     void initializeGL() override;
     void paintGL() override;

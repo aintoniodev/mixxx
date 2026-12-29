@@ -17,6 +17,7 @@ class WaveformRenderMarkRange : public WaveformRendererAbstract {
 
     void setup(const QDomNode& node, const SkinContext& context) override;
     void draw(QPainter* painter, QPaintEvent* event) override;
+    void appendDrawState(WaveformDrawState* pState) const override;
 
   private:
     void generateImages();

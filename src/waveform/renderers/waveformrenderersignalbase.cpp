@@ -169,11 +169,25 @@ void WaveformRendererSignalBase::setup(const QDomNode& node,
     onSetup(node);
 }
 
+void WaveformRendererSignalBase::appendDrawState(WaveformDrawState* pState) const {
+    float allGain, lowGain, midGain, highGain;
+    getGains(&allGain, false, &lowGain, &midGain, &highGain);
+    pState->append(allGain);
+    pState->append(lowGain);
+    pState->append(midGain);
+    pState->append(highGain);
+    // The filtered renderers use the kill switches even if the EQ is not
+    // applied to the waveform.
+    pState->append(m_pLowKillControlObject->get());
+    pState->append(m_pMidKillControlObject->get());
+    pState->append(m_pHighKillControlObject->get());
+}
+
 void WaveformRendererSignalBase::getGains(float* pAllGain,
         bool applyCompensation,
         float* pLowGain,
         float* pMidGain,
-        float* pHighGain) {
+        float* pHighGain) const {
     WaveformWidgetFactory* factory = WaveformWidgetFactory::instance();
     if (pAllGain) {
         *pAllGain = static_cast<CSAMPLE_GAIN>(m_waveformRenderer->getGain(applyCompensation)) *

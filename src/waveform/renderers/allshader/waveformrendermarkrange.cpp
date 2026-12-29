@@ -51,6 +51,12 @@ void allshader::WaveformRenderMarkRange::setup(const QDomNode& node, const SkinC
     }
 }
 
+void allshader::WaveformRenderMarkRange::appendDrawState(WaveformDrawState* pState) const {
+    for (const auto& markRange : m_markRanges) {
+        markRange.appendDrawState(pState);
+    }
+}
+
 void allshader::WaveformRenderMarkRange::paintGL() {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

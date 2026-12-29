@@ -4,6 +4,7 @@
 
 #include "control/controlproxy.h"
 #include "util/painterscope.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "waveformwidgetrenderer.h"
 #include "widget/wskincolor.h"
@@ -49,6 +50,15 @@ void WaveformRendererEndOfTrack::setup(const QDomNode& node, const SkinContext& 
 
 void WaveformRendererEndOfTrack::onResize() {
     generateBackRects();
+}
+
+void WaveformRendererEndOfTrack::appendDrawState(WaveformDrawState* pState) const {
+    const bool endOfTrack = m_pEndOfTrackControl->toBool();
+    pState->append(endOfTrack);
+    if (endOfTrack) {
+        // blinking
+        pState->setAlwaysRedraw();
+    }
 }
 
 void WaveformRendererEndOfTrack::draw(QPainter* painter,

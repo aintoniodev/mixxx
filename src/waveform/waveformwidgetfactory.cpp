@@ -782,6 +782,11 @@ void WaveformWidgetFactory::renderSelf() {
                 bool shouldRender = shouldRenderWaveform(pWaveformWidget);
                 shouldRenderWaveforms[static_cast<int>(i)] = shouldRender;
                 if (!shouldRender) {
+                    if (pWaveformWidget) {
+                        // The content may be lost while it is not visible
+                        pWaveformWidget->invalidateDrawState();
+                        pWaveformWidget->m_swapNeeded = false;
+                    }
                     continue;
                 }
                 // Calculate play position for the new Frame in following run
@@ -799,7 +804,12 @@ void WaveformWidgetFactory::renderSelf() {
                 if (!shouldRenderWaveforms[static_cast<int>(i)]) {
                     continue;
                 }
+                if (!pWaveformWidget->needsRender()) {
+                    // Nothing has changed since the last frame
+                    continue;
+                }
                 pWaveformWidget->render();
+                pWaveformWidget->m_swapNeeded = true;
                 //qDebug() << "render" << i << m_vsyncThread->elapsed();
             }
         }
@@ -854,9 +864,10 @@ void WaveformWidgetFactory::swapSelf() {
                 // unexposed window. Prevents continuous log spew of
                 // "QOpenGLContext::swapBuffers() called with non-exposed
                 // window, behavior is undefined" on Qt5. See issue #9360.
-                if (!shouldRenderWaveform(pWaveformWidget)) {
+                if (!shouldRenderWaveform(pWaveformWidget) || !pWaveformWidget->m_swapNeeded) {
                     continue;
                 }
+                pWaveformWidget->m_swapNeeded = false;
                 WGLWidget* glw = pWaveformWidget->getGLWidget();
                 if (glw != nullptr) {
                     glw->makeCurrentIfNeeded();

@@ -21,6 +21,9 @@ class allshader::WaveformRenderBeat final : public allshader::WaveformRenderer {
                     ::WaveformRendererAbstract::Play);
 
     void setup(const QDomNode& node, const SkinContext& context) override;
+    void appendDrawState(WaveformDrawState* /*pState*/) const override {
+        // Everything is covered by WaveformWidgetRenderer.
+    }
     void paintGL() override;
     void initializeGL() override;
 

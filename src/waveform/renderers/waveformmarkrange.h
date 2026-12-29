@@ -11,6 +11,7 @@
 QT_FORWARD_DECLARE_CLASS(QDomNode);
 
 class SkinContext;
+class WaveformDrawState;
 class WaveformSignalColors;
 
 namespace allshader {
@@ -41,6 +42,8 @@ class WaveformMarkRange {
     double start() const;
     // Returns end value or -1 if the end control doesn't exist.
     double end() const;
+
+    void appendDrawState(WaveformDrawState* pState) const;
 
     bool showDuration() const;
 

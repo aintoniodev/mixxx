@@ -18,6 +18,9 @@ class WaveformRenderBackground : public WaveformRendererAbstract {
 
     virtual void setup(const QDomNode& node, const SkinContext& context);
     virtual void draw(QPainter* painter, QPaintEvent* event);
+    void appendDrawState(WaveformDrawState* /*pState*/) const override {
+        // Everything is covered by WaveformWidgetRenderer.
+    }
 
   protected:
     bool hasImage();

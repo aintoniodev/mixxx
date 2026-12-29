@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "control/controlproxy.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "widget/wskincolor.h"
@@ -43,6 +44,15 @@ void WaveformRendererEndOfTrack::setup(const QDomNode& node, const SkinContext& 
     if (!endOfTrackColorName.isNull()) {
         m_color = QColor(endOfTrackColorName);
         m_color = WSkinColor::getCorrectColor(m_color);
+    }
+}
+
+void WaveformRendererEndOfTrack::appendDrawState(WaveformDrawState* pState) const {
+    const bool endOfTrack = m_pEndOfTrackControl->toBool();
+    pState->append(endOfTrack);
+    if (endOfTrack) {
+        // blinking
+        pState->setAlwaysRedraw();
     }
 }
 

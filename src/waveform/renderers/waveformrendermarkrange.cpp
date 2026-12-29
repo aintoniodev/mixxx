@@ -28,6 +28,12 @@ void WaveformRenderMarkRange::setup(const QDomNode& node, const SkinContext& con
     }
 }
 
+void WaveformRenderMarkRange::appendDrawState(WaveformDrawState* pState) const {
+    for (const auto& markRange : m_markRanges) {
+        markRange.appendDrawState(pState);
+    }
+}
+
 void WaveformRenderMarkRange::draw(QPainter *painter, QPaintEvent * /*event*/) {
     PainterScope PainterScope(painter);
 

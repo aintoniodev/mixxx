@@ -7,6 +7,7 @@ QT_FORWARD_DECLARE_CLASS(QPaintEvent)
 QT_FORWARD_DECLARE_CLASS(QPainter)
 
 class SkinContext;
+class WaveformDrawState;
 class WaveformWidgetRenderer;
 
 namespace allshader {
@@ -32,6 +33,13 @@ class WaveformRendererAbstract {
 
     virtual void onResize() {}
     virtual void onSetTrack() {}
+
+    /// Appends everything draw() / paintGL() depends on, except for the values
+    /// that WaveformWidgetRenderer::updateDrawState() already covers for all
+    /// renderers. A renderer that does not implement this is redrawn with
+    /// every frame.
+    virtual void appendDrawState(WaveformDrawState* pState) const;
+
     virtual allshader::WaveformRendererAbstract* allshaderWaveformRenderer() {
         return nullptr;
     }

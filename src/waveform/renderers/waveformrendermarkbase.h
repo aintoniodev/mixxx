@@ -22,6 +22,8 @@ class WaveformRenderMarkBase : public QObject, public WaveformRendererAbstract {
 
     void onResize() override;
 
+    void appendDrawState(WaveformDrawState* pState) const override;
+
   public slots:
     // Called when the loaded track's cues are added, deleted or modified and
     // when a new track is loaded.

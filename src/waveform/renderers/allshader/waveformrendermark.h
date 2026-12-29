@@ -35,6 +35,8 @@ class allshader::WaveformRenderMark : public ::WaveformRenderMarkBase,
 
     bool init() override;
 
+    void appendDrawState(WaveformDrawState* pState) const override;
+
     void initializeGL() override;
     void paintGL() override;
     void resizeGL(int w, int h) override;

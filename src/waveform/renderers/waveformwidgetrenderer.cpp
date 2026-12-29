@@ -17,6 +17,8 @@ const double WaveformWidgetRenderer::s_defaultPlayMarkerPosition = 0.5;
 
 namespace {
 constexpr int kDefaultDimBrightThreshold = 127;
+// Draw a new picture twice, in case triple buffering is used.
+constexpr int kDrawsPerChange = 2;
 } // namespace
 
 WaveformWidgetRenderer::WaveformWidgetRenderer(const QString& group)
@@ -43,6 +45,8 @@ WaveformWidgetRenderer::WaveformWidgetRenderer(const QString& group)
           m_trackSamples(0),
           m_scaleFactor(1.0),
           m_playMarkerPosition(s_defaultPlayMarkerPosition),
+          m_renderersDrawStateValid(false),
+          m_pendingDraws(kDrawsPerChange),
           m_passthroughEnabled(false) {
     //qDebug() << "WaveformWidgetRenderer";
     for (int type = ::WaveformRendererAbstract::Play;
@@ -193,6 +197,75 @@ void WaveformWidgetRenderer::onPreRender(VSyncThread* vsyncThread) {
     //         "m_playPos" << m_playPos <<
     //         "rateRatio" << rateRatio <<
     //         "m_gain" << m_gain;
+}
+
+bool WaveformWidgetRenderer::updateDrawState() {
+    // This starts with the values that change with every frame while the deck
+    // is playing, so that a playing deck does not need to look at the renderers.
+    WaveformDrawState& common = m_newCommonDrawState;
+    common.clear();
+    for (int type = ::WaveformRendererAbstract::Play;
+            type <= ::WaveformRendererAbstract::Slip;
+            type++) {
+        common.append(m_pos[type]);
+        common.append(m_truePosSample[type]);
+        common.append(m_posVSample[type]);
+        common.append(m_firstDisplayedPosition[type]);
+        common.append(m_lastDisplayedPosition[type]);
+    }
+    common.append(m_trackSamples);
+    common.append(m_totalVSamples);
+    common.append(m_zoomFactor);
+    common.append(m_visualSamplePerPixel);
+    common.append(m_audioSamplePerPixel);
+    common.append(m_gain);
+    common.append(m_playMarkerPosition);
+    common.append(m_alphaBeatGrid);
+    common.append(m_width);
+    common.append(m_height);
+    common.append(m_devicePixelRatio);
+    common.append(m_passthroughEnabled);
+
+    if (!common.isSamePicture(m_commonDrawState)) {
+        std::swap(m_commonDrawState, m_newCommonDrawState);
+        m_renderersDrawStateValid = false;
+        m_pendingDraws = kDrawsPerChange;
+    } else if (!shouldOnlyDrawBackground()) {
+        WaveformDrawState& renderers = m_newRenderersDrawState;
+        renderers.clear();
+
+        const mixxx::BeatsPointer pBeats = m_pTrack ? m_pTrack->getBeats() : nullptr;
+        const ConstWaveformPointer pWaveform = getWaveform();
+        // Read before drawing. The analyzer updates it after it has written
+        // the corresponding waveform data.
+        renderers.append(pWaveform ? pWaveform->getCompletion() : -1);
+        renderers.append(pBeats != nullptr);
+        for (const auto* pRenderer : std::as_const(m_rendererStack)) {
+            pRenderer->appendDrawState(&renderers);
+        }
+
+        if (!m_renderersDrawStateValid ||
+                !renderers.isSamePicture(m_renderersDrawState) ||
+                m_pDrawnBeats.lock() != pBeats ||
+                m_pDrawnWaveform.toStrongRef() != pWaveform) {
+            std::swap(m_renderersDrawState, m_newRenderersDrawState);
+            m_renderersDrawStateValid = true;
+            m_pDrawnBeats = pBeats;
+            m_pDrawnWaveform = pWaveform;
+            m_pendingDraws = kDrawsPerChange;
+        }
+    }
+
+    if (m_pendingDraws == 0) {
+        return false;
+    }
+    m_pendingDraws--;
+    return true;
+}
+
+void WaveformWidgetRenderer::invalidateDrawState() {
+    m_renderersDrawStateValid = false;
+    m_pendingDraws = kDrawsPerChange;
 }
 
 void WaveformWidgetRenderer::draw(QPainter* painter, QPaintEvent* event) {
@@ -377,6 +450,7 @@ void WaveformWidgetRenderer::resizeRenderer(int width, int height, float deviceP
     m_width = width;
     m_height = height;
     m_devicePixelRatio = devicePixelRatio;
+    invalidateDrawState();
     for (int i = 0; i < m_rendererStack.size(); ++i) {
         m_rendererStack[i]->setDirty(true);
         m_rendererStack[i]->onResize();
@@ -385,6 +459,7 @@ void WaveformWidgetRenderer::resizeRenderer(int width, int height, float deviceP
 
 void WaveformWidgetRenderer::setup(
         const QDomNode& node, const SkinContext& context) {
+    invalidateDrawState();
     m_scaleFactor = context.getScaleFactor();
     QString orientationString = context.selectString(node, "Orientation").toLower();
     if (orientationString == "vertical") {
@@ -418,6 +493,7 @@ void WaveformWidgetRenderer::setDisplayBeatGridAlpha(int alpha) {
 
 void WaveformWidgetRenderer::setTrack(TrackPointer track) {
     m_pTrack = track;
+    invalidateDrawState();
     //used to postpone first display until track sample is actually available
     m_trackSamples = -1;
 

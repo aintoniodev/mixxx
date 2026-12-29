@@ -13,6 +13,9 @@ class WaveformRendererPreroll : public WaveformRendererAbstract {
 
     virtual void setup(const QDomNode& node, const SkinContext& context);
     virtual void draw(QPainter* painter, QPaintEvent* event);
+    void appendDrawState(WaveformDrawState* /*pState*/) const override {
+        // Everything is covered by WaveformWidgetRenderer.
+    }
 
   private:
     QColor m_color;

@@ -122,9 +122,15 @@ class WaveformMark {
     }
 
     void setNeedsImageUpdate() {
+        m_imageRevision++;
         if (m_pGraphics) {
             m_pGraphics->m_obsolete = true;
         }
+    }
+
+    /// Increased with every change that needs a new image.
+    int getImageRevision() const {
+        return m_imageRevision;
     }
 
     bool needsImageUpdate() const {
@@ -175,6 +181,8 @@ class WaveformMark {
     std::unique_ptr<ControlProxy> m_pVisibleCO;
 
     std::unique_ptr<Graphics> m_pGraphics;
+
+    int m_imageRevision;
 
     int m_iPriority;
     int m_iHotCue;

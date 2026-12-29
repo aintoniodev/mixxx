@@ -2,10 +2,30 @@
 
 #include <QOpenGLTexture>
 #include <array>
+#include <cmath>
 
 #include "moc_wvumeterglsl.cpp"
 #include "util/duration.h"
 #include "util/math.h"
+
+namespace {
+
+// Returns true if an edge at either of the two positions, in device pixels,
+// covers the same pixels. A pixel is covered if its center is.
+bool coversSamePixels(double position1, double position2) {
+    if (position1 == position2) {
+        return true;
+    }
+    // Close to a pixel center it depends on the precision of the GPU
+    constexpr double kMargin = 1.0 / 32;
+    const auto isCloseToCenter = [](double position) {
+        return std::abs(position - std::floor(position) - 0.5) < kMargin;
+    };
+    return !isCloseToCenter(position1) && !isCloseToCenter(position2) &&
+            std::lround(position1) == std::lround(position2);
+}
+
+} // namespace
 
 WVuMeterGLSL::WVuMeterGLSL(QWidget* pParent)
         : WVuMeterBase(pParent) {
@@ -23,6 +43,35 @@ void WVuMeterGLSL::draw() {
     }
 }
 
+bool WVuMeterGLSL::isPictureChanged() const {
+    if (!WVuMeterBase::isPictureChanged()) {
+        return false;
+    }
+    const int length = m_bHorizontal ? m_viewportSize.width() : m_viewportSize.height();
+    if (length <= 0 || m_iPixmapLength <= 0) {
+        return true;
+    }
+    if (!coversSamePixels(m_dParameter * length, m_dLastParameter * length)) {
+        return true;
+    }
+    // See paintGL()
+    const auto isPeakVisible = [this](double parameter, double peakParameter) {
+        return m_iPeakHoldSize > 0 && peakParameter > 0.0 && peakParameter > parameter;
+    };
+    const bool peakVisible = isPeakVisible(m_dParameter, m_dPeakParameter);
+    if (peakVisible != isPeakVisible(m_dLastParameter, m_dLastPeakParameter)) {
+        return true;
+    }
+    if (!peakVisible) {
+        return false;
+    }
+    const double peakPosition = math_clamp(m_dPeakParameter, 0.0, 1.0) * length;
+    const double lastPeakPosition = math_clamp(m_dLastPeakParameter, 0.0, 1.0) * length;
+    const double peakHoldSize = static_cast<double>(m_iPeakHoldSize) * length / m_iPixmapLength;
+    return !coversSamePixels(peakPosition, lastPeakPosition) ||
+            !coversSamePixels(peakPosition - peakHoldSize, lastPeakPosition - peakHoldSize);
+}
+
 void WVuMeterGLSL::initializeGL() {
     initializeOpenGLFunctions();
 
@@ -32,6 +81,10 @@ void WVuMeterGLSL::initializeGL() {
 }
 
 void WVuMeterGLSL::paintGL() {
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    m_viewportSize = QSize(viewport[2], viewport[3]);
+
     glClearColor(static_cast<float>(m_qBgColor.redF()),
             static_cast<float>(m_qBgColor.greenF()),
             static_cast<float>(m_qBgColor.blueF()),

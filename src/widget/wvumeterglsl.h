@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QOpenGLFunctions>
+#include <QSize>
 #include <memory>
 
 #include "shaders/textureshader.h"
@@ -20,7 +21,11 @@ class WVuMeterGLSL : public WVuMeterBase, private QOpenGLFunctions {
     OpenGLTexture2D m_textureVu;
     mixxx::TextureShader m_textureShader;
 
+    // The size of the viewport in device pixels at the last draw()
+    QSize m_viewportSize;
+
     void draw() override;
+    bool isPictureChanged() const override;
     void initializeGL() override;
     void cleanupGL();
     void paintGL() override;

@@ -31,6 +31,10 @@ class LibraryScanner : public QThread {
             const UserSettingsPointer& pConfig);
     ~LibraryScanner() override;
 
+    bool isIdle() const {
+        return m_state == IDLE;
+    }
+
   public slots:
     // Call from any thread to start a scan. Does nothing if a scan is already
     // in progress.

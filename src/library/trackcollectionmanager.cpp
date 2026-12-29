@@ -489,6 +489,23 @@ TrackPointer TrackCollectionManager::getOrAddTrack(
     return pTrack;
 }
 
+bool TrackCollectionManager::beginTrackBatch() const {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+
+    // The library scanner adds tracks concurrently. It must not be blocked by
+    // a batch and a new scan can only be started from this thread.
+    if (m_pScanner && !m_pScanner->isIdle()) {
+        return false;
+    }
+    return m_pInternalCollection->beginTrackBatch();
+}
+
+bool TrackCollectionManager::commitTrackBatch() const {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+
+    return m_pInternalCollection->commitTrackBatch();
+}
+
 void TrackCollectionManager::afterTrackAdded(const TrackPointer& pTrack) const {
     DEBUG_ASSERT(pTrack);
     DEBUG_ASSERT(pTrack->getDateAdded().isValid());

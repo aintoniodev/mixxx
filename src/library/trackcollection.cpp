@@ -586,6 +586,18 @@ TrackPointer TrackCollection::getOrAddTrack(
     return m_trackDao.getOrAddTrack(trackRef, pAlreadyInLibrary);
 }
 
+bool TrackCollection::beginTrackBatch() {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+
+    return m_trackDao.beginTrackBatch();
+}
+
+bool TrackCollection::commitTrackBatch() {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+
+    return m_trackDao.commitTrackBatch();
+}
+
 TrackId TrackCollection::addTrack(
         const TrackPointer& pTrack,
         bool unremove) {

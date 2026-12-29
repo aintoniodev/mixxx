@@ -82,6 +82,20 @@ class TrackCollectionManager: public QObject,
             const TrackRef& trackRef,
             bool* pAlreadyInLibrary = nullptr) const;
 
+    /// Combine adding and saving multiple tracks into a single database
+    /// transaction until commitTrackBatch() is called.
+    ///
+    /// The database is locked for all other threads in the meantime. Batches
+    /// must be short and must not return to the event loop.
+    ///
+    /// Returns false if the database is in use, e.g. by the library scanner.
+    /// Tracks are then added and saved individually and commitTrackBatch()
+    /// must not be called.
+    bool beginTrackBatch() const;
+    /// Returns false if committing failed. None of the tracks has been added
+    /// in this case and their ids are invalid.
+    bool commitTrackBatch() const;
+
     // Save the track in both the internal database and external collections.
     // Export of metadata is deferred until the track is evicted from the
     // cache to prevent file corruption due to concurrent access.

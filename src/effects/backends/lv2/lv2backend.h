@@ -9,7 +9,9 @@
 /// Refer to EffectsBackend for documentation
 class LV2Backend : public EffectsBackend {
   public:
-    LV2Backend();
+    /// The file at rejectedPluginsFilePath is used to remember between sessions
+    /// which plugins are not supported.
+    explicit LV2Backend(const QString& rejectedPluginsFilePath);
     virtual ~LV2Backend();
 
     EffectBackendType getType() const {
@@ -26,11 +28,16 @@ class LV2Backend : public EffectsBackend {
     bool canInstantiateEffect(const QString& effectId) const;
 
   private:
-    void enumeratePlugins();
+    void enumeratePlugins(const QString& rejectedPluginsFilePath);
+    LV2EffectManifestPointer createManifest(const LilvPlugin* pPlugin) const;
     void initializeProperties();
     LilvWorld* m_pWorld;
-    QHash<QString, LilvNode*> m_properties;
-    QHash<QString, LV2EffectManifestPointer> m_registeredEffects;
+    // Not modified after construction, but LV2Manifest takes a non-const reference
+    mutable QHash<QString, LilvNode*> m_properties;
+    // The manifests of plugins that are known to be unsupported are only
+    // created when they are requested, see getLV2Manifest()
+    mutable QHash<QString, LV2EffectManifestPointer> m_registeredEffects;
+    QHash<QString, const LilvPlugin*> m_knownRejectedPlugins;
 
     QString debugString() const {
         return "LV2Backend";

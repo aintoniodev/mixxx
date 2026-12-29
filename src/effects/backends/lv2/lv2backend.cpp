@@ -4,12 +4,13 @@
 
 #include "effects/backends/lv2/lv2effectprocessor.h"
 #include "effects/backends/lv2/lv2manifest.h"
+#include "effects/backends/lv2/lv2rejectedpluginscache.h"
 
-LV2Backend::LV2Backend() {
+LV2Backend::LV2Backend(const QString& rejectedPluginsFilePath) {
     m_pWorld = lilv_world_new();
     initializeProperties();
     lilv_world_load_all(m_pWorld);
-    enumeratePlugins();
+    enumeratePlugins(rejectedPluginsFilePath);
 }
 
 LV2Backend::~LV2Backend() {
@@ -20,17 +21,44 @@ LV2Backend::~LV2Backend() {
     m_registeredEffects.clear();
 }
 
-void LV2Backend::enumeratePlugins() {
+void LV2Backend::enumeratePlugins(const QString& rejectedPluginsFilePath) {
     const LilvPlugins* plugs = lilv_world_get_all_plugins(m_pWorld);
+    if (lilv_plugins_size(plugs) == 0) {
+        return;
+    }
+
+    const LV2RejectedPluginsCache cache(rejectedPluginsFilePath);
+    const QByteArray fingerprint = LV2RejectedPluginsCache::calculateFingerprint(m_pWorld);
+    const QSet<QString> knownRejectedPlugins = cache.load(fingerprint);
+    QSet<QString> rejectedPlugins;
     LILV_FOREACH(plugins, i, plugs) {
         const LilvPlugin* plug = lilv_plugins_get(plugs, i);
         if (lilv_plugin_is_replaced(plug)) {
             continue;
         }
-        auto lv2Manifest = LV2EffectManifestPointer::create(m_pWorld, plug, m_properties);
-        lv2Manifest->setBackendType(getType());
+        const QString id = lilv_node_as_string(lilv_plugin_get_uri(plug));
+        if (knownRejectedPlugins.contains(id)) {
+            m_knownRejectedPlugins.insert(id, plug);
+            rejectedPlugins.insert(id);
+            continue;
+        }
+        const auto lv2Manifest = createManifest(plug);
         m_registeredEffects.insert(lv2Manifest->id(), lv2Manifest);
+        // A plugin without ports could not be parsed. Try again next time.
+        if (!lv2Manifest->isValid() && lilv_plugin_get_num_ports(plug) > 0) {
+            rejectedPlugins.insert(id);
+        }
     }
+
+    if (!fingerprint.isEmpty() && rejectedPlugins != knownRejectedPlugins) {
+        cache.save(fingerprint, rejectedPlugins);
+    }
+}
+
+LV2EffectManifestPointer LV2Backend::createManifest(const LilvPlugin* pPlugin) const {
+    auto lv2Manifest = LV2EffectManifestPointer::create(m_pWorld, pPlugin, m_properties);
+    lv2Manifest->setBackendType(getType());
+    return lv2Manifest;
 }
 
 void LV2Backend::initializeProperties() {
@@ -63,6 +91,11 @@ const QSet<QString> LV2Backend::getDiscoveredPluginIds() const {
             ++it) {
         pluginIds.insert(it.key());
     }
+    for (auto it = m_knownRejectedPlugins.constBegin();
+            it != m_knownRejectedPlugins.constEnd();
+            ++it) {
+        pluginIds.insert(it.key());
+    }
     return pluginIds;
 }
 
@@ -75,20 +108,21 @@ bool LV2Backend::canInstantiateEffect(const QString& effectId) const {
 }
 
 EffectManifestPointer LV2Backend::getManifest(const QString& effectId) const {
-    return m_registeredEffects.value(effectId);
+    return getLV2Manifest(effectId);
 }
 
 const QList<EffectManifestPointer> LV2Backend::getManifests() const {
     QList<EffectManifestPointer> list;
-    for (const auto& manifest : m_registeredEffects) {
-        list.append(manifest);
+    const QSet<QString> pluginIds = getDiscoveredPluginIds();
+    for (const auto& pluginId : pluginIds) {
+        list.append(getLV2Manifest(pluginId));
     }
     return list;
 }
 
 std::unique_ptr<EffectProcessor> LV2Backend::createProcessor(
         const EffectManifestPointer pManifest) const {
-    LV2EffectManifestPointer pLV2Manifest = m_registeredEffects.value(pManifest->id());
+    LV2EffectManifestPointer pLV2Manifest = getLV2Manifest(pManifest->id());
     VERIFY_OR_DEBUG_ASSERT(pLV2Manifest) {
         return nullptr;
     }
@@ -96,5 +130,15 @@ std::unique_ptr<EffectProcessor> LV2Backend::createProcessor(
 }
 
 LV2EffectManifestPointer LV2Backend::getLV2Manifest(const QString& effectId) const {
-    return m_registeredEffects[effectId];
+    const auto it = m_registeredEffects.constFind(effectId);
+    if (it != m_registeredEffects.constEnd()) {
+        return it.value();
+    }
+    const LilvPlugin* pPlugin = m_knownRejectedPlugins.value(effectId);
+    if (!pPlugin) {
+        return {};
+    }
+    const auto pManifest = createManifest(pPlugin);
+    m_registeredEffects.insert(effectId, pManifest);
+    return pManifest;
 }

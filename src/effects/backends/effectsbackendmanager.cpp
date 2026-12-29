@@ -1,5 +1,7 @@
 #include "effects/backends/effectsbackendmanager.h"
 
+#include <QDir>
+
 #include "control/controlobject.h"
 #include "effects/backends/builtin/builtinbackend.h"
 #include "effects/backends/effectmanifest.h"
@@ -12,13 +14,19 @@
 #endif
 #include "effects/presets/effectpreset.h"
 
+#ifdef __LILV__
+namespace {
+const QString kLV2RejectedPluginsFile = QStringLiteral("lv2_rejected_plugins.json");
+} // namespace
+#endif
+
 #ifdef __AU_EFFECTS__
 namespace {
 bool s_loadAudioUnits = true;
 } // namespace
 #endif
 
-EffectsBackendManager::EffectsBackendManager() {
+EffectsBackendManager::EffectsBackendManager(UserSettingsPointer pConfig) {
     m_pNumEffectsAvailable = std::make_unique<ControlObject>(
             ConfigKey("[Master]", "num_effectsavailable"));
     m_pNumEffectsAvailable->setReadOnly();
@@ -30,7 +38,10 @@ EffectsBackendManager::EffectsBackendManager() {
     }
 #endif
 #ifdef __LILV__
-    addBackend(EffectsBackendPointer(new LV2Backend()));
+    addBackend(EffectsBackendPointer(new LV2Backend(
+            QDir(pConfig->getSettingsPath()).filePath(kLV2RejectedPluginsFile))));
+#else
+    Q_UNUSED(pConfig);
 #endif
 }
 

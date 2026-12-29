@@ -3785,10 +3785,12 @@ if(LILV)
     src/effects/backends/lv2/lv2backend.cpp
     src/effects/backends/lv2/lv2effectprocessor.cpp
     src/effects/backends/lv2/lv2manifest.cpp
+    src/effects/backends/lv2/lv2rejectedpluginscache.cpp
   )
   target_compile_definitions(mixxx-lib PUBLIC __LILV__)
   target_link_libraries(mixxx-lib PRIVATE lilv::lilv)
   if(BUILD_TESTING)
+    target_sources(mixxx-test PRIVATE src/test/lv2backend_test.cpp)
     target_link_libraries(mixxx-test PRIVATE lilv::lilv)
   endif()
 endif()

@@ -1,5 +1,6 @@
 #include "track/beats.h"
 
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 #include <unordered_map>
@@ -426,7 +427,6 @@ bool Beats::findPrevNextBeats(audio::FramePos position,
 // Find the next beat at or after the position
 Beats::ConstIterator Beats::iteratorFrom(audio::FramePos position) const {
     DEBUG_ASSERT(isValid());
-    auto it = cfirstmarker();
 
     auto adjustIfNeeded = [](Beats::ConstIterator it, audio::FramePos position) {
         // If `position` is very close (or exactly on) a beat, the calculation
@@ -451,16 +451,16 @@ Beats::ConstIterator Beats::iteratorFrom(audio::FramePos position) const {
         return it;
     };
 
-    audio::FrameDiff_t diff = position - m_lastMarkerPosition;
+    const audio::FrameDiff_t diff = position - m_lastMarkerPosition;
+    auto it = diff > 0 ? clastmarker() : cfirstmarker();
     if (diff > 0) {
-        DEBUG_ASSERT(*clastmarker() == m_lastMarkerPosition);
+        DEBUG_ASSERT(*it == m_lastMarkerPosition);
         // Lookup position is after the last marker position
         const double n = std::ceil(diff / lastBeatLengthFrames());
         if (n >= static_cast<double>(std::numeric_limits<int>::max())) {
             return cend();
         }
-        it = clastmarker() + static_cast<int>(n);
-        it = adjustIfNeeded(it, position);
+        it += static_cast<int>(n);
     } else if (position < *it) {
         // Lookup position is before the first marker position
         const double n = std::floor((*it - position) / firstBeatLengthFrames());
@@ -468,10 +468,30 @@ Beats::ConstIterator Beats::iteratorFrom(audio::FramePos position) const {
             return cbegin();
         }
         it -= static_cast<int>(n);
-        it = adjustIfNeeded(it, position);
     } else {
-        it = std::lower_bound(cfirstmarker(), clastmarker() + 1, position);
+        // Lookup position is between the first and the last marker position.
+        // Search the markers instead of using `std::lower_bound` on
+        // `ConstIterator`, because the arithmetic operators of the latter need
+        // to visit every marker in between.
+        const auto markerIt = std::lower_bound(m_markers.cbegin(),
+                m_markers.cend(),
+                position,
+                [](const BeatMarker& marker, audio::FramePos position) {
+                    return marker.position() < position;
+                });
+        if (markerIt == m_markers.cbegin()) {
+            // Lookup position is exactly on the first marker position
+            return it;
+        }
+        // The beat is either the marker that was found or located in the
+        // section before. The length of that section can't be 0 because it
+        // starts before `position`.
+        const auto sectionIt = std::prev(markerIt);
+        it = ConstIterator(this, sectionIt, 0);
+        const double n = std::ceil((position - *it) / it.beatLengthFrames());
+        it += std::min(static_cast<int>(n), sectionIt->beatsTillNextMarker());
     }
+    it = adjustIfNeeded(it, position);
     DEBUG_ASSERT(it == cbegin() || it == cend() || *it >= position);
     DEBUG_ASSERT(it == cbegin() || it == cend() || *std::prev(it) < position);
     return it;

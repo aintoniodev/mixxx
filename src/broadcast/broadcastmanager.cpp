@@ -62,6 +62,22 @@ BroadcastManager::~BroadcastManager() {
     // Disable broadcast so when Mixxx starts again it will not connect.
     m_pBroadcastEnabled->set(0);
 
+    // End all connection threads before shutting down libshout. Ask all of
+    // them first so that they stop in parallel.
+    const QVector<NetworkOutputStreamWorkerPtr> workers = m_pNetworkStream->outputWorkers();
+    for (const NetworkOutputStreamWorkerPtr& pWorker : workers) {
+        ShoutConnectionPtr connection = qSharedPointerCast<ShoutConnection>(pWorker);
+        if (connection) {
+            connection->requestStop();
+        }
+    }
+    for (const NetworkOutputStreamWorkerPtr& pWorker : workers) {
+        ShoutConnectionPtr connection = qSharedPointerCast<ShoutConnection>(pWorker);
+        if (connection) {
+            connection->stop();
+        }
+    }
+
     delete m_pStatusCO;
     delete m_pBroadcastEnabled;
 
@@ -115,6 +131,14 @@ void BroadcastManager::slotControlEnabled(double v) {
         for (BroadcastProfilePtr profile : profiles) {
             if (profile->connectionStatus() == BroadcastProfile::STATUS_FAILURE) {
                 profile->setConnectionStatus(BroadcastProfile::STATUS_UNCONNECTED);
+            }
+        }
+        // Interrupt connections that are waiting to connect or reconnect
+        const QVector<NetworkOutputStreamWorkerPtr> workers = m_pNetworkStream->outputWorkers();
+        for (const NetworkOutputStreamWorkerPtr& pWorker : workers) {
+            ShoutConnectionPtr connection = qSharedPointerCast<ShoutConnection>(pWorker);
+            if (connection) {
+                connection->wake();
             }
         }
     }
@@ -181,6 +205,8 @@ bool BroadcastManager::removeConnection(BroadcastProfilePtr profile) {
 
         // Disabling the profile tells ShoutOutput's thread to disconnect
         connection->profile()->setEnabled(false);
+        // Join here, the last reference may be dropped by another thread
+        connection->stop();
         m_pNetworkStream->removeOutputWorker(connection);
 
         kLogger.debug() << "removeConnection: removed connection for profile"

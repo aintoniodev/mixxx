@@ -244,3 +244,23 @@ void CueDAO::saveTrackCues(
                 << trackId;
     }
 }
+
+// static
+QList<CueDAO::UnsavedCue> CueDAO::getUnsavedCues(const QList<CuePointer>& cueList) {
+    QList<UnsavedCue> unsavedCues;
+    for (const auto& pCue : cueList) {
+        if (pCue->isDirty()) {
+            unsavedCues.append(UnsavedCue{pCue, pCue->getId()});
+        }
+    }
+    return unsavedCues;
+}
+
+// static
+void CueDAO::restoreUnsavedCues(const QList<UnsavedCue>& unsavedCues) {
+    for (const auto& unsavedCue : unsavedCues) {
+        // The rows of new cues do not exist and their ids are invalid
+        unsavedCue.pCue->setId(unsavedCue.id);
+        unsavedCue.pCue->setDirty(true);
+    }
+}

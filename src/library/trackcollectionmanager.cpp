@@ -12,6 +12,7 @@
 #include "util/assert.h"
 #include "util/db/dbconnectionpooled.h"
 #include "util/logger.h"
+#include "waveform/waveform.h"
 
 namespace {
 
@@ -189,6 +190,72 @@ TrackCollectionManager::SaveTrackResult TrackCollectionManager::saveTrack(
     return res;
 }
 
+bool TrackCollectionManager::canSaveInTransaction(const TrackPointer& pTrack) const {
+    VERIFY_OR_DEBUG_ASSERT(pTrack) {
+        return false;
+    }
+    if (!pTrack->isDirty() ||
+            !pTrack->getId().isValid() ||
+            shouldExportTrackMetadata(*pTrack) ||
+            !m_externalCollections.isEmpty()) {
+        return false;
+    }
+    // Saving a waveform writes files that would not be rolled back
+    const ConstWaveformPointer pWaveform = pTrack->getWaveform();
+    return !pWaveform || pWaveform->saveState() != Waveform::SaveState::SavePending;
+}
+
+void TrackCollectionManager::saveTracks(const QList<TrackPointer>& tracks) const {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+    for (int first = 0; first < tracks.size(); first += kMaxTracksPerTransaction) {
+        const auto chunk = tracks.mid(first, kMaxTracksPerTransaction);
+        QList<Track*> tracksInTransaction;
+        for (const auto& pTrack : chunk) {
+            // The same track might occur multiple times, e.g. in a playlist
+            if (canSaveInTransaction(pTrack) &&
+                    !tracksInTransaction.contains(pTrack.get())) {
+                tracksInTransaction.append(pTrack.get());
+            }
+        }
+        if (tracksInTransaction.size() > 1) {
+            m_pInternalCollection->saveTracks(tracksInTransaction);
+        }
+        // Save all remaining tracks individually. This includes all tracks
+        // if the transaction failed.
+        for (const auto& pTrack : chunk) {
+            saveTrack(pTrack);
+        }
+    }
+}
+
+void TrackCollectionManager::releaseTracks(QList<TrackPointer>&& tracks) const {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+    QList<Track*> tracksInTransaction;
+    int first = 0;
+    for (int i = 0; i < tracks.size(); ++i) {
+        // Tracks that are still in use elsewhere will be saved later
+        // when the last reference is dropped.
+        const auto& pTrack = std::as_const(tracks).at(i);
+        if (pTrack.use_count() == 1 && canSaveInTransaction(pTrack)) {
+            tracksInTransaction.append(pTrack.get());
+        }
+        if (tracksInTransaction.size() < kMaxTracksPerTransaction &&
+                i + 1 < tracks.size()) {
+            continue;
+        }
+        if (tracksInTransaction.size() > 1) {
+            m_pInternalCollection->saveTracks(tracksInTransaction);
+        }
+        tracksInTransaction.clear();
+        // Evicting the tracks from the cache saves all remaining tracks
+        // individually. This includes all tracks if the transaction failed.
+        for (; first <= i; ++first) {
+            tracks[first].reset();
+        }
+    }
+    tracks.clear();
+}
+
 // Export metadata and save the track in both the internal database
 // and external libraries.
 void TrackCollectionManager::saveEvictedTrack(Track* pTrack) noexcept {
@@ -281,6 +348,15 @@ TrackCollectionManager::SaveTrackResult TrackCollectionManager::saveTrack(
     return SaveTrackResult::Saved;
 }
 
+bool TrackCollectionManager::shouldExportTrackMetadata(const Track& track) const {
+    return track.isMarkedForMetadataExport() ||
+            (track.isDirty() &&
+                    m_pConfig &&
+                    m_pConfig->getValueString(
+                                     mixxx::library::prefs::kSyncTrackMetadataConfigKey)
+                                    .toInt() == 1);
+}
+
 ExportTrackMetadataResult TrackCollectionManager::exportTrackMetadataBeforeSaving(
         Track* pTrack,
         TrackMetadataExportMode mode) const {
@@ -296,12 +372,7 @@ ExportTrackMetadataResult TrackCollectionManager::exportTrackMetadataBeforeSavin
     // a timestamp is used to keep track of when metadata has been
     // last synchronized. Exporting metadata will update this time
     // stamp on the track object!
-    if (pTrack->isMarkedForMetadataExport() ||
-            (pTrack->isDirty() &&
-                    m_pConfig &&
-                    m_pConfig->getValueString(
-                                     mixxx::library::prefs::kSyncTrackMetadataConfigKey)
-                                    .toInt() == 1)) {
+    if (shouldExportTrackMetadata(*pTrack)) {
         switch (mode) {
         case TrackMetadataExportMode::Immediate: {
             // Export track metadata now by saving as file tags.

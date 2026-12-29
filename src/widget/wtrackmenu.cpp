@@ -2588,6 +2588,10 @@ void WTrackMenu::slotShowDlgTrackInfo() {
                 this,
                 [this]() {
                     if (m_pDlgTrackInfoMulti.get() == sender()) {
+                        // Dropping the tracks one by one would save each
+                        // of them in a separate transaction
+                        m_pLibrary->trackCollectionManager()->releaseTracks(
+                                m_pDlgTrackInfoMulti->takeTracks());
                         m_pDlgTrackInfoMulti.release()->deleteLater();
                         // clear the track property name
                         m_trackProperty.clear();

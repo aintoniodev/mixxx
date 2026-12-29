@@ -5,12 +5,61 @@
 #include "library/trackcollectionmanager.h"
 #include "moc_trackprocessing.cpp"
 #include "util/logger.h"
+#include "util/performancetimer.h"
 
 namespace mixxx {
 
 namespace {
 
 const Logger kLogger("ModalTrackBatchProcessor");
+
+// Limits how long modified tracks are kept in memory before saving them
+constexpr auto kMaxPendingDuration = Duration::fromMillis(1000);
+
+/// Collects modified tracks and saves them together.
+///
+/// The database transaction is started and finished within flush(). It must
+/// not be active while the progress dialog processes events, because other
+/// code that uses the same database connection might be invoked.
+class PendingTracks final {
+  public:
+    explicit PendingTracks(const TrackCollectionManager* pTrackCollectionManager)
+            : m_pTrackCollectionManager(pTrackCollectionManager) {
+    }
+    PendingTracks(const PendingTracks&) = delete;
+    PendingTracks& operator=(const PendingTracks&) = delete;
+    ~PendingTracks() {
+        flush();
+    }
+
+    void add(TrackPointer&& pTrack, bool saveExplicitly) {
+        if (m_released.isEmpty() && m_saved.isEmpty()) {
+            m_timer.start();
+        }
+        (saveExplicitly ? m_saved : m_released).append(std::move(pTrack));
+    }
+
+    void flushIfNeeded() {
+        const auto count = m_released.size() + m_saved.size();
+        if (count >= TrackCollectionManager::kMaxTracksPerTransaction ||
+                (count > 0 && m_timer.elapsed() >= kMaxPendingDuration)) {
+            flush();
+        }
+    }
+
+  private:
+    void flush() {
+        m_pTrackCollectionManager->saveTracks(m_saved);
+        m_saved.clear();
+        m_pTrackCollectionManager->releaseTracks(std::move(m_released));
+        m_released.clear();
+    }
+
+    const TrackCollectionManager* const m_pTrackCollectionManager;
+    QList<TrackPointer> m_saved;
+    QList<TrackPointer> m_released;
+    PerformanceTimer m_timer;
+};
 
 } // anonymous namespace
 
@@ -35,8 +84,10 @@ int ModalTrackBatchProcessor::processTracks(
             m_minimumProgressDuration,
             this);
     taskMonitor.registerTask(this);
+    // Saves the remaining tracks when leaving this function
+    PendingTracks pendingTracks(pTrackCollectionManager);
     while (auto nextTrackPointer = pTrackPointerIterator->nextItem()) {
-        const auto pTrack = *nextTrackPointer;
+        auto pTrack = std::move(*nextTrackPointer);
         VERIFY_OR_DEBUG_ASSERT(pTrack) {
             kLogger.warning()
                     << progressLabelText
@@ -65,11 +116,21 @@ int ModalTrackBatchProcessor::processTracks(
                     << "track(s)";
             return finishedTrackCount;
         case ProcessNextTrackResult::ContinueProcessing:
+            if (pTrackCollectionManager->canSaveInTransaction(pTrack)) {
+                pendingTracks.add(std::move(pTrack), false);
+            }
             break;
         case ProcessNextTrackResult::SaveTrackAndContinueProcessing:
-            pTrackCollectionManager->saveTrack(pTrack);
+            if (pTrackCollectionManager->canSaveInTransaction(pTrack)) {
+                pendingTracks.add(std::move(pTrack), true);
+            } else {
+                pTrackCollectionManager->saveTrack(pTrack);
+            }
             break;
         }
+        // Drop the reference before processing any events, unless pending
+        pTrack.reset();
+        pendingTracks.flushIfNeeded();
         ++finishedTrackCount;
         if (finishedTrackCount > estimatedTotalCount) {
             // Update the total count which cannot be less than the

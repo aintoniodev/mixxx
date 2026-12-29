@@ -349,6 +349,43 @@ bool TrackDAO::saveTrack(Track* pTrack) const {
     return true;
 }
 
+bool TrackDAO::saveTracks(const QList<Track*>& tracks) const {
+    SqlTransaction transaction(m_database);
+    if (!transaction) {
+        return false;
+    }
+
+    QList<Track*> savedTracks;
+    savedTracks.reserve(tracks.size());
+    QList<CueDAO::UnsavedCue> unsavedCues;
+    for (auto* const pTrack : tracks) {
+        DEBUG_ASSERT(pTrack->isDirty());
+        unsavedCues.append(CueDAO::getUnsavedCues(pTrack->getCuePoints()));
+        if (!updateTrackInTransaction(*pTrack)) {
+            break;
+        }
+        // Reset the dirty flag immediately and not after the commit. Otherwise
+        // modifications by other threads in the meantime would get lost.
+        pTrack->markClean();
+        emit mixxx::thisAsNonConst(this)->trackClean(pTrack->getId());
+        savedTracks.append(pTrack);
+    }
+    if (savedTracks.size() == tracks.size() && transaction.commit()) {
+        return true;
+    }
+
+    kLogger.warning()
+            << "Failed to save"
+            << tracks.size()
+            << "tracks in a single transaction";
+    transaction.rollback();
+    CueDAO::restoreUnsavedCues(unsavedCues);
+    for (auto* const pTrack : std::as_const(savedTracks)) {
+        pTrack->markDirty();
+    }
+    return false;
+}
+
 void TrackDAO::slotDatabaseTracksChanged(const QSet<TrackId>& changedTrackIds) {
     if (!changedTrackIds.isEmpty()) {
         emit tracksChanged(changedTrackIds);
@@ -1639,6 +1676,19 @@ TrackPointer TrackDAO::getTrackByRef(
 
 // Saves a track's info back to the database
 bool TrackDAO::updateTrack(const Track& track) const {
+    SqlTransaction transaction(m_database);
+    const auto unsavedCues = CueDAO::getUnsavedCues(track.getCuePoints());
+    if (!updateTrackInTransaction(track)) {
+        return false;
+    }
+    if (!transaction.commit()) {
+        CueDAO::restoreUnsavedCues(unsavedCues);
+        return false;
+    }
+    return true;
+}
+
+bool TrackDAO::updateTrackInTransaction(const Track& track) const {
     const TrackId trackId = track.getId();
     DEBUG_ASSERT(trackId.isValid());
 
@@ -1647,7 +1697,6 @@ bool TrackDAO::updateTrack(const Track& track) const {
                     << trackId
                     << track.getLocation();
 
-    SqlTransaction transaction(m_database);
     // PerformanceTimer time;
     // time.start();
 
@@ -1730,7 +1779,6 @@ bool TrackDAO::updateTrack(const Track& track) const {
             track.getWaveformSummary());
     m_cueDao.saveTrackCues(
             trackId, track.getCuePoints());
-    transaction.commit();
 
     // kLogger.debug() << "Update track in database took: " <<
     // time.elapsed().formatMillisWithUnit(); time.start();

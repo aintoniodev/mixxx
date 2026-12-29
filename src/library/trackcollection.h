@@ -164,6 +164,7 @@ class TrackCollection : public QObject,
     DirectoryDAO::RelocateResult relocateDirectory(const QString& oldDir, const QString& newDir);
 
     bool saveTrack(Track* pTrack) const;
+    bool saveTracks(const QList<Track*>& tracks) const;
 
     QSqlDatabase m_database;
 

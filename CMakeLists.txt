@@ -2288,6 +2288,7 @@ if(BUILD_TESTING)
     src/test/trackmetadata_test.cpp
     src/test/trackmetadataexport_test.cpp
     src/test/tracknumberstest.cpp
+    src/test/trackprocessing_test.cpp
     src/test/trackreftest.cpp
     src/test/trackupdate_test.cpp
     src/test/uuid_test.cpp

@@ -31,6 +31,7 @@
 #endif
 #include "skin/skincontrols.h"
 #include "soundio/soundmanager.h"
+#include "sources/mp3seekindexcache.h"
 #include "sources/soundsourceproxy.h"
 #include "util/clipboard.h"
 #include "util/db/dbconnectionpooled.h"
@@ -461,6 +462,9 @@ void CoreServices::initialize(QApplication* pApp) {
 #endif
 
     UserSettingsPointer pConfig = m_pSettingsManager->settings();
+
+    mixxx::Mp3SeekIndexCache::configure(
+            QDir(pConfig->getSettingsPath()).filePath("mp3seekindex"));
 
     Sandbox::setPermissionsFilePath(QDir(pConfig->getSettingsPath()).filePath("sandbox.cfg"));
 

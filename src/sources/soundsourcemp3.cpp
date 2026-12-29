@@ -243,6 +243,14 @@ SoundSource::OpenResult SoundSourceMp3::tryOpen(
     DEBUG_ASSERT(m_seekFrameList.empty());
     m_avgSeekFrameCount = 0;
     m_curFrameIndex = 0;
+
+    const Mp3SeekIndexCache seekIndexCache(
+            m_file, m_pFileData, SoundSourceProviderMp3().getVersionString());
+    if (const auto seekIndex = seekIndexCache.load()) {
+        restoreSeekIndex(*seekIndex);
+        return OpenResult::Succeeded;
+    }
+
     int headerPerSampleRate[kSampleRateCount];
     for (int i = 0; i < kSampleRateCount; ++i) {
         headerPerSampleRate[i] = 0;
@@ -471,6 +479,8 @@ SoundSource::OpenResult SoundSourceMp3::tryOpen(
     addSeekFrame(m_curFrameIndex, nullptr);
     DEBUG_ASSERT(m_seekFrameList.back().frameIndex == frameIndexMax());
 
+    saveSeekIndex(seekIndexCache);
+
     // Restart decoding at the beginning of the audio stream
     restartDecoding(m_seekFrameList.front());
 
@@ -481,6 +491,65 @@ SoundSource::OpenResult SoundSourceMp3::tryOpen(
     }
 
     return OpenResult::Succeeded;
+}
+
+void SoundSourceMp3::saveSeekIndex(const Mp3SeekIndexCache& cache) const {
+    // The last element only terminates the list
+    const std::size_t frameCount = m_seekFrameList.size() - 1;
+    Mp3SeekIndex index;
+    index.channelCount = getSignalInfo().getChannelCount();
+    index.sampleRate = getSignalInfo().getSampleRate();
+    index.bitrate = getBitrate().isValid() ? getBitrate().value() : 0;
+    index.firstFrameOffset = m_seekFrameList.front().pInputData - m_pFileData;
+    index.frames.reserve(frameCount);
+    for (std::size_t i = 0; i < frameCount; ++i) {
+        const auto& seekFrame = m_seekFrameList[i];
+        const SINT sampleFrames = m_seekFrameList[i + 1].frameIndex - seekFrame.frameIndex;
+        qint64 byteDistance = 0;
+        if (seekFrame.pInputData == m_leftoverBuffer.data()) {
+            if (i == 0 || i + 1 != frameCount) {
+                return;
+            }
+            index.lastFrameIsLeftover = true;
+        } else if (i > 0) {
+            byteDistance = seekFrame.pInputData - m_seekFrameList[i - 1].pInputData;
+        }
+        if (byteDistance < 0 || byteDistance > Mp3SeekIndex::kMaxByteDistance ||
+                sampleFrames > static_cast<SINT>(Mp3SeekIndex::kMaxSampleFrames)) {
+            // Only possible for damaged files
+            return;
+        }
+        index.frames.push_back(Mp3SeekIndex::packFrame(
+                static_cast<quint32>(byteDistance), static_cast<quint32>(sampleFrames)));
+    }
+    cache.save(std::move(index));
+}
+
+void SoundSourceMp3::restoreSeekIndex(const Mp3SeekIndex& index) {
+    DEBUG_ASSERT(m_seekFrameList.empty());
+    m_seekFrameList.reserve(index.frames.size() + 1);
+    const unsigned char* pInputData = m_pFileData + index.firstFrameOffset;
+    for (const quint32 frame : index.frames) {
+        pInputData += Mp3SeekIndex::byteDistance(frame);
+        addSeekFrame(m_curFrameIndex, pInputData);
+        m_curFrameIndex += Mp3SeekIndex::sampleFrames(frame);
+    }
+    if (index.lastFrameIsLeftover) {
+        m_seekFrameList.back().pInputData = m_leftoverBuffer.data();
+    }
+
+    initChannelCountOnce(audio::ChannelCount(index.channelCount));
+    initSampleRateOnce(audio::SampleRate(index.sampleRate));
+    initFrameIndexRangeOnce(IndexRange::forward(0, m_curFrameIndex));
+    m_avgSeekFrameCount = frameLength() / static_cast<SINT>(m_seekFrameList.size());
+    if (index.bitrate > 0) {
+        initBitrateOnce(index.bitrate);
+    }
+
+    // Terminate m_seekFrameList
+    addSeekFrame(m_curFrameIndex, nullptr);
+
+    restartDecoding(m_seekFrameList.front());
 }
 
 void SoundSourceMp3::close() {

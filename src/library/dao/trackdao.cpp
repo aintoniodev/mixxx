@@ -19,6 +19,7 @@
 #include "library/library_prefs.h"
 #include "library/queryutil.h"
 #include "moc_trackdao.cpp"
+#include "sources/mp3seekindexcache.h"
 #include "sources/soundsourceproxy.h"
 #include "track/beats.h"
 #include "track/globaltrackcache.h"
@@ -1095,6 +1096,8 @@ bool TrackDAO::onPurgingTracks(
             return false;
         }
     }
+
+    mixxx::Mp3SeekIndexCache::remove(locations);
 
     return true;
 }

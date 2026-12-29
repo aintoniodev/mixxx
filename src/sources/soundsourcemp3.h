@@ -14,6 +14,8 @@
 
 #include <vector>
 
+#include "sources/mp3seekindexcache.h"
+
 namespace mixxx {
 
 class SoundSourceMp3 final : public SoundSource {
@@ -55,6 +57,11 @@ class SoundSourceMp3 final : public SoundSource {
 
     /** Returns the position in m_seekFrameList of the requested frame index. */
     SINT findSeekFrameIndex(SINT frameIndex) const;
+
+    /// Saves m_seekFrameList for opening the file without scanning it again.
+    void saveSeekIndex(const Mp3SeekIndexCache& cache) const;
+    /// Has the same effect as scanning the file in tryOpen().
+    void restoreSeekIndex(const Mp3SeekIndex& index);
 
     bool copyLeftoverFrame();
 

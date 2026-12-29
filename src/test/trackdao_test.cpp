@@ -9,6 +9,59 @@ using ::testing::UnorderedElementsAre;
 class TrackDAOTest : public LibraryTest {
 };
 
+class DetectMovedTracksTest : public LibraryTest {
+  protected:
+    TrackId addTrack(const QString& location, double duration, bool missing = false) {
+        const mixxx::FileInfo fileInfo(location);
+        QSqlQuery query(dbConnection());
+        query.prepare(
+                "INSERT INTO track_locations "
+                "(location,directory,filename,fs_deleted,needs_verification) "
+                "VALUES (:location,:directory,:filename,:fs_deleted,0)");
+        query.bindValue(":location", fileInfo.location());
+        query.bindValue(":directory", fileInfo.locationPath());
+        query.bindValue(":filename", fileInfo.fileName());
+        query.bindValue(":fs_deleted", missing ? 1 : 0);
+        EXPECT_TRUE(query.exec());
+        const QVariant locationId = query.lastInsertId();
+        query.prepare(
+                "INSERT INTO library (location,duration) "
+                "VALUES (:location,:duration)");
+        query.bindValue(":location", locationId);
+        query.bindValue(":duration", duration);
+        EXPECT_TRUE(query.exec());
+        return TrackId(query.lastInsertId());
+    }
+
+    TrackId addMissingTrack(const QString& location, double duration) {
+        return addTrack(location, duration, true);
+    }
+
+    QList<RelocatedTrack> detectMovedTracks(const QStringList& addedTracks) {
+        QList<RelocatedTrack> relocatedTracks;
+        const bool cancel = false;
+        EXPECT_TRUE(internalCollection()->getTrackDAO().detectMovedTracks(
+                &relocatedTracks, addedTracks, &cancel));
+        return relocatedTracks;
+    }
+
+    /// All tracks in the library as pairs of id and location
+    QSet<QString> library() {
+        QSet<QString> tracks;
+        QSqlQuery query(dbConnection());
+        EXPECT_TRUE(query.exec(
+                "SELECT library.id, track_locations.location FROM library "
+                "INNER JOIN track_locations ON library.location=track_locations.id"));
+        while (query.next()) {
+            tracks.insert(entry(TrackId(query.value(0)), query.value(1).toString()));
+        }
+        return tracks;
+    }
+
+    static QString entry(TrackId trackId, const QString& location) {
+        return trackId.toString() + QChar(' ') + location;
+    }
+};
 
 TEST_F(TrackDAOTest, detectMovedTracks) {
     TrackDAO& trackDAO = internalCollection()->getTrackDAO();
@@ -55,6 +108,110 @@ TEST_F(TrackDAOTest, detectMovedTracks) {
 
     QSet<QString> trackLocations = trackDAO.getAllTrackLocations();
     EXPECT_THAT(trackLocations, UnorderedElementsAre(newFile.location(), otherFile.location()));
+}
+
+TEST_F(DetectMovedTracksTest, matchesFilenameAndDuration) {
+    const auto quoted = QStringLiteral("/old/a/it's 100% \u00e4\u6f22.mp3");
+    const auto quotedMoved = QStringLiteral("/new/a/it's 100% \u00e4\u6f22.mp3");
+    const TrackId quotedId = addMissingTrack(quoted, 100);
+    const TrackId withinToleranceId = addMissingTrack("/old/within.mp3", 200);
+    const TrackId outOfToleranceId = addMissingTrack("/old/outside.mp3", 200);
+    const TrackId otherCaseId = addMissingTrack("/old/case.mp3", 200);
+    const TrackId notAddedId = addMissingTrack("/old/known.mp3", 200);
+
+    // Not added by this scan
+    const TrackId knownId = addTrack("/new/known.mp3", 200);
+
+    addTrack(quotedMoved, 100);
+    addTrack("/new/within.mp3", 200.99);
+    const TrackId outOfToleranceNewId = addTrack("/new/outside.mp3", 201);
+    const TrackId otherCaseNewId = addTrack("/new/Case.mp3", 200);
+
+    const auto relocated = detectMovedTracks({quotedMoved,
+            "/new/within.mp3",
+            "/new/outside.mp3",
+            "/new/Case.mp3"});
+
+    EXPECT_EQ(2, relocated.size());
+    EXPECT_THAT(library(),
+            UnorderedElementsAre(entry(quotedId, quotedMoved),
+                    entry(withinToleranceId, "/new/within.mp3"),
+                    entry(outOfToleranceId, "/old/outside.mp3"),
+                    entry(outOfToleranceNewId, "/new/outside.mp3"),
+                    entry(otherCaseId, "/old/case.mp3"),
+                    entry(otherCaseNewId, "/new/Case.mp3"),
+                    entry(notAddedId, "/old/known.mp3"),
+                    entry(knownId, "/new/known.mp3")));
+}
+
+TEST_F(DetectMovedTracksTest, longestPathSuffixWins) {
+    const TrackId rock = addMissingTrack("/old/rock/01.mp3", 200);
+    const TrackId jazz = addMissingTrack("/old/jazz/01.mp3", 200);
+
+    addTrack("/new/jazz/01.mp3", 200);
+    addTrack("/new/rock/01.mp3", 200);
+
+    const auto relocated = detectMovedTracks({"/new/jazz/01.mp3", "/new/rock/01.mp3"});
+
+    EXPECT_EQ(2, relocated.size());
+    EXPECT_THAT(library(),
+            UnorderedElementsAre(entry(rock, "/new/rock/01.mp3"),
+                    entry(jazz, "/new/jazz/01.mp3")));
+}
+
+TEST_F(DetectMovedTracksTest, lowestTrackIdWinsTie) {
+    const TrackId missing = addMissingTrack("/old/01.mp3", 200);
+
+    // Neither the order of the locations nor the order of
+    // the added tracks matters.
+    const TrackId first = addTrack("/new/m/01.mp3", 200);
+    const TrackId second = addTrack("/new/a/01.mp3", 200);
+    const TrackId third = addTrack("/new/z/01.mp3", 200);
+    ASSERT_TRUE(first < second);
+    ASSERT_TRUE(second < third);
+
+    const auto relocated = detectMovedTracks(
+            {"/new/z/01.mp3", "/new/a/01.mp3", "/new/m/01.mp3"});
+
+    ASSERT_EQ(1, relocated.size());
+    EXPECT_EQ(missing, relocated.first().updatedTrackRef().getId());
+    EXPECT_EQ(first, relocated.first().deletedTrackId());
+    EXPECT_THAT(library(),
+            UnorderedElementsAre(entry(missing, "/new/m/01.mp3"),
+                    entry(second, "/new/a/01.mp3"),
+                    entry(third, "/new/z/01.mp3")));
+}
+
+TEST_F(DetectMovedTracksTest, multipleMissingTracksShareOneCandidate) {
+    const TrackId missing1 = addMissingTrack("/old/a/01.mp3", 200);
+    const TrackId missing2 = addMissingTrack("/old/b/01.mp3", 200);
+    const TrackId added = addTrack("/new/01.mp3", 200);
+
+    const auto relocated = detectMovedTracks({"/new/01.mp3"});
+
+    // The candidate already belongs to the first missing track
+    // when it is assigned to the second one.
+    ASSERT_EQ(2, relocated.size());
+    EXPECT_EQ(missing1, relocated.at(0).updatedTrackRef().getId());
+    EXPECT_EQ(added, relocated.at(0).deletedTrackId());
+    EXPECT_EQ(missing2, relocated.at(1).updatedTrackRef().getId());
+    EXPECT_EQ(missing1, relocated.at(1).deletedTrackId());
+    EXPECT_THAT(library(), UnorderedElementsAre(entry(missing2, "/new/01.mp3")));
+}
+
+TEST_F(DetectMovedTracksTest, canceled) {
+    const TrackId missing = addMissingTrack("/old/01.mp3", 200);
+    const TrackId added = addTrack("/new/01.mp3", 200);
+
+    QList<RelocatedTrack> relocatedTracks;
+    const bool cancel = true;
+    EXPECT_FALSE(internalCollection()->getTrackDAO().detectMovedTracks(
+            &relocatedTracks, {"/new/01.mp3"}, &cancel));
+
+    EXPECT_TRUE(relocatedTracks.isEmpty());
+    EXPECT_THAT(library(),
+            UnorderedElementsAre(entry(missing, "/old/01.mp3"),
+                    entry(added, "/new/01.mp3")));
 }
 
 TEST_F(TrackDAOTest, markTrackLocationsAsVerifiedRecoversPresentFilesOnly) {

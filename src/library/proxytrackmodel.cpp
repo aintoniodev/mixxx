@@ -135,12 +135,14 @@ void ProxyTrackModel::copyTracks(const QModelIndexList& indices) const {
     }
 }
 
-void ProxyTrackModel::moveTrack(const QModelIndex& sourceIndex,
+void ProxyTrackModel::moveTracks(const QModelIndexList& sourceIndices,
         const QModelIndex& destIndex) {
-    QModelIndex sourceIndexSource = mapToSource(sourceIndex);
-    QModelIndex destIndexSource = mapToSource(destIndex);
+    QModelIndexList translatedList;
+    for (const QModelIndex& index : sourceIndices) {
+        translatedList.append(mapToSource(index));
+    }
     if (m_pTrackModel) {
-        m_pTrackModel->moveTrack(sourceIndexSource, destIndexSource);
+        m_pTrackModel->moveTracks(translatedList, mapToSource(destIndex));
     }
 }
 

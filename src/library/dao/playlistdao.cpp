@@ -1,7 +1,9 @@
 #include "library/dao/playlistdao.h"
 
+#include <QMap>
 #include <QRandomGenerator>
 #include <QtDebug>
+#include <algorithm>
 
 #include "library/autodj/autodjprocessor.h"
 #include "library/dao/trackschema.h"
@@ -11,6 +13,27 @@
 #include "util/db/fwdsqlquery.h"
 #include "util/make_const_iterator.h"
 #include "util/math.h"
+
+namespace {
+
+/// Returns the number of elements in the sorted list that are less than value
+int countLess(const QList<int>& sorted, int value) {
+    return static_cast<int>(
+            std::lower_bound(sorted.cbegin(), sorted.cend(), value) -
+            sorted.cbegin());
+}
+
+void replacePosition(QHash<TrackId, QList<int>>* pPositions,
+        TrackId trackId,
+        int oldPosition,
+        int newPosition) {
+    const auto it = pPositions->find(trackId);
+    if (it != pPositions->end()) {
+        it->replace(it->indexOf(oldPosition), newPosition);
+    }
+}
+
+} // namespace
 
 PlaylistDAO::PlaylistDAO()
         : m_currentHistoryPlaylist(kInvalidPlaylistId),
@@ -691,19 +714,106 @@ void PlaylistDAO::removeTrackFromPlaylist(int playlistId, int position) {
 }
 
 void PlaylistDAO::removeTracksFromPlaylist(int playlistId, const QList<int>& positions) {
-    // get positions in reversed order
-    auto sortedPositons = positions;
-    std::sort(sortedPositons.begin(), sortedPositons.end(), std::greater<int>());
+    if (positions.size() == 1) {
+        removeTrackFromPlaylist(playlistId, positions.first());
+        return;
+    }
 
     //qDebug() << "PlaylistDAO::removeTrackFromPlaylist"
     //         << QThread::currentThread() << m_database.connectionName();
     ScopedTransaction transaction(m_database);
-    for (const auto position : std::as_const(sortedPositons)) {
-        removeTracksFromPlaylistInner(playlistId, position);
+    QSqlQuery query(m_database);
+    query.setForwardOnly(true);
+    query.prepare(QStringLiteral(
+            "SELECT id, track_id, position FROM PlaylistTracks "
+            "WHERE playlist_id=:id"));
+    query.bindValue(":id", playlistId);
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+        return;
+    }
+
+    QSet<int> positionsToRemove;
+    for (const int position : positions) {
+        positionsToRemove.insert(position);
+    }
+    QList<QVariant> rowIds;
+    // sorted by position
+    QMap<int, TrackId> removedTracks;
+    while (query.next()) {
+        const int position = query.value(2).toInt();
+        if (positionsToRemove.contains(position)) {
+            rowIds.append(query.value(0));
+            removedTracks.insert(position, TrackId(query.value(1)));
+        }
+    }
+
+    query.prepare(QStringLiteral("DELETE FROM PlaylistTracks WHERE id=:id"));
+    for (const auto& rowId : std::as_const(rowIds)) {
+        query.bindValue(":id", rowId);
+        if (!query.exec()) {
+            LOG_FAILED_QUERY(query);
+            return;
+        }
+    }
+
+    // Close the gaps
+    const QList<int> removedPositions = removedTracks.keys();
+    if (!updatePositions(playlistId, [&removedPositions](int position) {
+            return position - countLess(removedPositions, position);
+        })) {
+        return;
+    }
+
+    // Notify from the last to the first position, so that each position
+    // is valid at the time the receiver applies the removal.
+    QSet<TrackId> playedTrackIds;
+    for (auto it = removedPositions.crbegin(); it != removedPositions.crend(); ++it) {
+        const TrackId trackId = removedTracks.value(*it);
+        m_playlistsTrackIsIn.remove(trackId, playlistId);
+        playedTrackIds.insert(trackId);
+        emit trackRemoved(playlistId, trackId, *it);
+    }
+    if (!playedTrackIds.isEmpty() && getHiddenType(playlistId) == PLHT_SET_LOG) {
+        emit tracksRemovedFromPlayedHistory(playedTrackIds);
     }
     transaction.commit();
     emit playlistContentChanged(QSet<int>{playlistId});
     emit tracksRemoved(QSet<int>{playlistId});
+}
+
+bool PlaylistDAO::updatePositions(int playlistId, const std::function<int(int)>& newPosition) {
+    QSqlQuery query(m_database);
+    query.setForwardOnly(true);
+    query.prepare(QStringLiteral(
+            "SELECT id, position FROM PlaylistTracks WHERE playlist_id=:id"));
+    query.bindValue(":id", playlistId);
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+        return false;
+    }
+
+    // Read all rows before modifying the table
+    QList<QPair<QVariant, int>> changedRows;
+    while (query.next()) {
+        const int oldPos = query.value(1).toInt();
+        const int newPos = newPosition(oldPos);
+        if (newPos != oldPos) {
+            changedRows.append(qMakePair(query.value(0), newPos));
+        }
+    }
+
+    query.prepare(QStringLiteral(
+            "UPDATE PlaylistTracks SET position=:position WHERE id=:id"));
+    for (const auto& [rowId, position] : std::as_const(changedRows)) {
+        query.bindValue(":position", position);
+        query.bindValue(":id", rowId);
+        if (!query.exec()) {
+            LOG_FAILED_QUERY(query);
+            return false;
+        }
+    }
+    return true;
 }
 
 void PlaylistDAO::removeTracksFromPlaylistInner(int playlistId, int position) {
@@ -819,30 +929,33 @@ int PlaylistDAO::insertTracksIntoPlaylist(const QList<TrackId>& trackIds,
         position = max_position;
     }
 
+    const int numValidTracks = static_cast<int>(std::count_if(trackIds.cbegin(),
+            trackIds.cend(),
+            [](const TrackId& trackId) { return trackId.isValid(); }));
+
+    // Move all tracks behind the insert position up to make room for the new tracks
+    QSqlQuery query(m_database);
+    query.prepare(QStringLiteral(
+            "UPDATE PlaylistTracks SET position=position+:count "
+            "WHERE position>=:position AND "
+            "playlist_id=:id"));
+    query.bindValue(":count", numValidTracks);
+    query.bindValue(":id", playlistId);
+    query.bindValue(":position", position);
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+        return 0;
+    }
+
     QSqlQuery insertQuery(m_database);
     insertQuery.prepare(QStringLiteral(
             "INSERT INTO PlaylistTracks (playlist_id, track_id, position)"
             "VALUES (:playlist_id, :track_id, :position)"));
-    QSqlQuery query(m_database);
     int insertPositon = position;
     for (const auto& trackId : trackIds) {
         if (!trackId.isValid()) {
             continue;
         }
-        // Move all tracks in playlist up by 1.
-        // TODO(XXX) We could do this in one query before the for loop.
-        query.prepare(QStringLiteral(
-                "UPDATE PlaylistTracks SET position=position+1 "
-                "WHERE position>=:position AND "
-                "playlist_id=:id"));
-        query.bindValue(":id", playlistId);
-        query.bindValue(":position", insertPositon);
-
-        if (!query.exec()) {
-            LOG_FAILED_QUERY(query);
-            continue;
-        }
-
         // Insert the track at the given position
         insertQuery.bindValue(":playlist_id", playlistId);
         insertQuery.bindValue(":track_id", trackId.toVariant());
@@ -1151,16 +1264,40 @@ void PlaylistDAO::moveTrack(const int playlistId, const int oldPosition, const i
     emit tracksMoved(QSet<int>{playlistId});
 }
 
+void PlaylistDAO::moveTracks(const int playlistId,
+        const QList<int>& positions,
+        const int destPosition) {
+    QList<int> sortedPositions = positions;
+    std::sort(sortedPositions.begin(), sortedPositions.end());
+    const int numTracks = static_cast<int>(sortedPositions.size());
+    const int firstNewPosition = destPosition - countLess(sortedPositions, destPosition);
+
+    ScopedTransaction transaction(m_database);
+    if (!updatePositions(playlistId, [&](int position) {
+            const int numMovedBefore = countLess(sortedPositions, position);
+            if (numMovedBefore < numTracks &&
+                    sortedPositions.at(numMovedBefore) == position) {
+                return firstNewPosition + numMovedBefore;
+            }
+            // Close the gaps the moved tracks leave and make room at the destination
+            return position - numMovedBefore + (position < destPosition ? 0 : numTracks);
+        })) {
+        return;
+    }
+    transaction.commit();
+
+    emit tracksMoved(QSet<int>{playlistId});
+}
+
 void PlaylistDAO::searchForDuplicateTrack(const int fromPosition,
         const int toPosition,
-        TrackId trackID,
+        const QList<int>& trackPositions,
         const int excludePosition,
         const int otherTrackPosition,
-        const QHash<int, TrackId>* pTrackPositionIds,
         int* pTrackDistance) {
     //qDebug() << "        Searching from " << fromPosition << " to " << toPosition;
-    for (int pos = fromPosition; pos <= toPosition; pos++) {
-        if (pTrackPositionIds->value(pos) == trackID &&
+    for (const int pos : trackPositions) {
+        if (pos >= fromPosition && pos <= toPosition &&
                 pos != excludePosition) {
             int tempTrackDistance =
                     (otherTrackPosition - pos) * (otherTrackPosition - pos);
@@ -1182,6 +1319,26 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
 
     qDebug() << "Shuffling tracks of playlist" << playlistId << getPlaylistName(playlistId);
     qDebug() << "*** Search Distance: " << searchDistance;
+
+    // The current positions of all tracks that are in the playlist more than once
+    QHash<TrackId, QList<int>> duplicatePositions;
+    for (auto it = allIds.constBegin(); it != allIds.constEnd(); ++it) {
+        duplicatePositions[it.value()].append(it.key());
+    }
+    for (auto it = duplicatePositions.begin(); it != duplicatePositions.end();) {
+        if (it.value().size() < 2) {
+            it = duplicatePositions.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    // Maps the current position of each shuffled track to its position in the database
+    QHash<int, int> oldPositions;
+    oldPositions.reserve(positions.size());
+    for (const int position : positions) {
+        oldPositions.insert(position, position);
+    }
+
     //for (int z = 0; z < positions.count(); z++) {
     //qDebug() << "*** Position: " << positions[z] << " | ID: " << allIds.value(positions[z]);
     //}
@@ -1211,6 +1368,7 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
         bool conflictFound = true;
         int trackAPosition = newPositions.at(i);
         TrackId trackAId = trackPositionIds.value(trackAPosition);
+        const QList<int> trackAPositions = duplicatePositions.value(trackAId);
         int trackBPosition = -1;
         TrackId trackBId;
         int bestTrackDistance = -1;
@@ -1226,6 +1384,7 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
 
             trackBPosition = positions.at(randomShuffleSetIndex);
             trackBId = trackPositionIds.value(trackBPosition);
+            const QList<int> trackBPositions = duplicatePositions.value(trackBId);
             int trackDistance = -1;
             int playlistEnd = trackPositionIds.count();
 
@@ -1236,60 +1395,54 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
             searchForDuplicateTrack(
                     math_clamp(trackBPosition - searchDistance, 0, playlistEnd),
                     math_clamp(trackBPosition + searchDistance, 0, playlistEnd),
-                    trackAId,
+                    trackAPositions,
                     trackAPosition,
                     trackBPosition,
-                    &trackPositionIds,
                     &trackDistance);
             // Wrap search if needed
             if (trackBPosition - searchDistance < 1) {
                 searchForDuplicateTrack(
                         playlistEnd + (trackBPosition - searchDistance),
                         playlistEnd,
-                        trackAId,
+                        trackAPositions,
                         trackAPosition,
                         trackBPosition,
-                        &trackPositionIds,
                         &trackDistance);
             }
             if (trackBPosition + searchDistance > playlistEnd) {
                 searchForDuplicateTrack(
                         1,
                         (trackBPosition + searchDistance) - playlistEnd,
-                        trackAId,
+                        trackAPositions,
                         trackAPosition,
                         trackBPosition,
-                        &trackPositionIds,
                         &trackDistance);
             }
             // Search around Track A for Track B
             searchForDuplicateTrack(
                     math_clamp(trackAPosition - searchDistance, 0, playlistEnd),
                     math_clamp(trackAPosition + searchDistance, 0, playlistEnd),
-                    trackBId,
+                    trackBPositions,
                     trackBPosition,
                     trackAPosition,
-                    &trackPositionIds,
                     &trackDistance);
             // Wrap search if needed
             if (trackAPosition - searchDistance < 1) {
                 searchForDuplicateTrack(
                         playlistEnd + (trackAPosition - searchDistance),
                         playlistEnd,
-                        trackBId,
+                        trackBPositions,
                         trackBPosition,
                         trackAPosition,
-                        &trackPositionIds,
                         &trackDistance);
             }
             if (trackAPosition + searchDistance > playlistEnd) {
                 searchForDuplicateTrack(
                         1,
                         (trackAPosition + searchDistance) - playlistEnd,
-                        trackBId,
+                        trackBPositions,
                         trackBPosition,
                         trackAPosition,
-                        &trackPositionIds,
                         &trackDistance);
             }
 
@@ -1312,6 +1465,13 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
         //qDebug() << "Swapping tracks " << trackAPosition << " and " << trackBPosition;
         trackPositionIds.insert(trackAPosition, trackBId);
         trackPositionIds.insert(trackBPosition, trackAId);
+        if (trackAId != trackBId) {
+            replacePosition(&duplicatePositions, trackAId, trackAPosition, trackBPosition);
+            replacePosition(&duplicatePositions, trackBId, trackBPosition, trackAPosition);
+        }
+        const int oldPositionA = oldPositions.value(trackAPosition);
+        oldPositions.insert(trackAPosition, oldPositions.value(trackBPosition));
+        oldPositions.insert(trackBPosition, oldPositionA);
 
 // TODO: The following use of QList<T>::swap(int, int) is deprecated
 // and should be replaced with QList<T>::swapItemsAt(int, int)
@@ -1325,32 +1485,17 @@ void PlaylistDAO::shuffleTracks(const int playlistId,
         newPositions.swapItemsAt(newPositions.indexOf(trackAPosition),
                 newPositions.indexOf(trackBPosition));
 #endif
+    }
 
-        QSqlQuery query(m_database);
-        query.prepare(QStringLiteral(
-                "UPDATE PlaylistTracks SET position=:new_position "
-                "WHERE position=:old_position AND playlist_id=:id"));
-
-        query.bindValue(":new_position", -1);
-        query.bindValue(":old_position", trackAPosition);
-        query.bindValue(":id", playlistId);
-        if (!query.exec()) {
-            LOG_FAILED_QUERY(query);
-        }
-
-        query.bindValue(":new_position", trackAPosition);
-        query.bindValue(":old_position", trackBPosition);
-        query.bindValue(":id", playlistId);
-        if (!query.exec()) {
-            LOG_FAILED_QUERY(query);
-        }
-
-        query.bindValue(":new_position", trackBPosition);
-        query.bindValue(":old_position", -1);
-        query.bindValue(":id", playlistId);
-        if (!query.exec()) {
-            LOG_FAILED_QUERY(query);
-        }
+    QHash<int, int> shuffledPositions;
+    shuffledPositions.reserve(oldPositions.size());
+    for (auto it = oldPositions.constBegin(); it != oldPositions.constEnd(); ++it) {
+        shuffledPositions.insert(it.value(), it.key());
+    }
+    if (!updatePositions(playlistId, [&shuffledPositions](int position) {
+            return shuffledPositions.value(position, position);
+        })) {
+        return;
     }
 
     transaction.commit();

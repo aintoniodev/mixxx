@@ -1,5 +1,7 @@
 #include "engine/sidechain/shoutconnection.h"
 
+#include <QDeadlineTimer>
+#include <QMutexLocker>
 #include <QRegularExpression>
 #include <QTextCodec>
 #include <QUrl>
@@ -36,7 +38,9 @@
 
 namespace {
 
-constexpr int kConnectRetries = 30;
+constexpr int kConnectTimeoutMillis = 15000;
+// libshout does not expose its socket, so poll the pending connection
+constexpr int kConnectPollMillis = 10;
 constexpr int kMaxNetworkCache = 491520; // 10 s mp3 @ 192 kbit/s
 // Shoutcast default receive buffer 1048576 and autodumpsourcetime 30 s
 // http://wiki.shoutcast.com/wiki/SHOUTcast_DNAS_Server_2
@@ -74,6 +78,9 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
           m_protocol_is_shoutcast(false),
           m_ogg_dynamic_update(false),
           m_threadWaiting(false),
+          m_stopRequested(false),
+          m_stopping(false),
+          m_restartWhenFinished(false),
           m_retryCount(0),
           m_reconnectFirstDelay(0.0),
           m_reconnectPeriod(5.0),
@@ -82,6 +89,14 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
           m_maximumRetries(10) {
     setStatus(BroadcastProfile::STATUS_UNCONNECTED);
     setState(NETWORKSTREAMWORKER_STATE_INIT);
+
+    // Direct, so that a disabled profile wakes the thread from any wait
+    connect(m_pProfile.data(),
+            &BroadcastProfile::statusChanged,
+            this,
+            &ShoutConnection::wake,
+            Qt::DirectConnection);
+    connect(this, &QThread::finished, this, &ShoutConnection::slotFinished);
 
     // shout_init() should've already been called by now
     if (!(m_pShout = shout_new())) {
@@ -112,6 +127,10 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
 }
 
 ShoutConnection::~ShoutConnection() {
+    // The thread uses the libshout handles and our members, so it has to be
+    // gone before anything is freed.
+    stop();
+
     if (m_pShoutMetaData) {
         shout_metadata_free(m_pShoutMetaData);
     }
@@ -120,15 +139,50 @@ ShoutConnection::~ShoutConnection() {
         shout_close(m_pShout);
         shout_free(m_pShout);
     }
+}
 
-    // Wait maximum ~4 seconds. User will get annoyed but
-    // if there is some network problems we let them settle
-    wait(4000);
+void ShoutConnection::wake() {
+    // Taking the mutex guarantees that the thread either sees the new state
+    // before it starts to wait or is already waiting and gets woken.
+    {
+        const QMutexLocker locker(&m_enabledMutex);
+        // Remember it, in case it is turned on again before the thread runs
+        m_stopping = m_stopping || stopRequested();
+        m_waitEnabled.wakeAll();
+    }
+    m_readSema.release();
+}
 
-    // Signal user if thread doesn't die
-    VERIFY_OR_DEBUG_ASSERT(!isRunning()) {
-       qWarning() << "ShoutOutput::~ShoutOutput(): Thread didn't die.\
-       Ignored but file a bug report if problems rise!";
+void ShoutConnection::requestStop() {
+    m_stopRequested = 1;
+    wake();
+}
+
+void ShoutConnection::stop() {
+    requestStop();
+    wait();
+}
+
+bool ShoutConnection::stopRequested() const {
+    return atomicLoadRelaxed(m_stopRequested) || !m_pProfile->getEnabled() ||
+            !m_broadcastEnabled.toBool();
+}
+
+bool ShoutConnection::checkStop() {
+    const QMutexLocker locker(&m_enabledMutex);
+    m_stopping = m_stopping || stopRequested();
+    return m_stopping;
+}
+
+bool ShoutConnection::isStopping() {
+    const QMutexLocker locker(&m_enabledMutex);
+    return m_stopping;
+}
+
+void ShoutConnection::waitForStop(qint64 timeoutMillis) {
+    const QDeadlineTimer deadline(timeoutMillis);
+    const QMutexLocker locker(&m_enabledMutex);
+    while (!m_stopping && !stopRequested() && m_waitEnabled.wait(&m_enabledMutex, deadline)) {
     }
 }
 
@@ -154,8 +208,9 @@ void ShoutConnection::applySettings() {
     // processDisconnect manually
 
     int dStatus = getStatus();
-    if((dStatus == BroadcastProfile::STATUS_UNCONNECTED
-            || dStatus == BroadcastProfile::STATUS_FAILURE)) {
+    if (dStatus == BroadcastProfile::STATUS_UNCONNECTED ||
+            dStatus == BroadcastProfile::STATUS_FAILURE ||
+            isStopping()) {
         serverConnect();
     }
 }
@@ -510,9 +565,32 @@ bool ShoutConnection::serverConnect() {
         return false;
     }
 
+    if (isStopping()) {
+        if (isRunning()) {
+            // Enabled again while the thread is still on its way out. start()
+            // would be ignored and waiting here could block the GUI.
+            m_restartWhenFinished = true;
+            return true;
+        }
+        const QMutexLocker locker(&m_enabledMutex);
+        m_stopping = false;
+    }
+
     start(QThread::HighPriority);
     setState(NETWORKSTREAMWORKER_STATE_CONNECTING);
     return true;
+}
+
+void ShoutConnection::slotFinished() {
+    if (!isStopping()) {
+        return;
+    }
+    // finished() is emitted shortly before the thread really ends
+    wait();
+    if (m_restartWhenFinished) {
+        m_restartWhenFinished = false;
+        applySettings();
+    }
 }
 
 bool ShoutConnection::processConnect() {
@@ -520,6 +598,12 @@ bool ShoutConnection::processConnect() {
 
     // Make sure that we call updateFromPreferences always
     updateFromPreferences();
+
+    if (checkStop()) {
+        m_encoder.reset();
+        setStatus(BroadcastProfile::STATUS_UNCONNECTED);
+        return false;
+    }
 
     if (!m_encoder) {
         // updateFromPreferences failed
@@ -577,6 +661,10 @@ bool ShoutConnection::processConnect() {
                 << m_iShoutFailures << "/" << kMaxShoutFailures
                 << "Streaming server failed connect. Failures:"
                 << m_lastErrorStr;
+
+        if (checkStop()) {
+            break;
+        }
     }
 
     // If we don't have any fatal errors let's try to connect
@@ -585,12 +673,14 @@ bool ShoutConnection::processConnect() {
              m_iShoutStatus == SHOUTERR_SUCCESS) &&
              m_iShoutFailures < kMaxShoutFailures) {
         m_iShoutFailures = 0;
-        int timeout = 0;
-        while (m_iShoutStatus == SHOUTERR_BUSY &&
-                timeout < kConnectRetries &&
-                m_pProfile->getEnabled()) {
-        	setState(NETWORKSTREAMWORKER_STATE_WAITING);
+        const QDeadlineTimer deadline(kConnectTimeoutMillis);
+        if (m_iShoutStatus == SHOUTERR_BUSY) {
             kLogger.debug() << "Connection pending. Waiting...";
+        }
+        while (m_iShoutStatus == SHOUTERR_BUSY &&
+                !deadline.hasExpired() &&
+                !checkStop()) {
+            setState(NETWORKSTREAMWORKER_STATE_WAITING);
             m_iShoutStatus = shout_get_connected(m_pShout);
 
             if (m_iShoutStatus != SHOUTERR_BUSY &&
@@ -599,14 +689,9 @@ bool ShoutConnection::processConnect() {
                 qWarning() << "Streaming server made error:" << m_iShoutStatus;
             }
 
-            // If socket is busy then we wait half second
             if (m_iShoutStatus == SHOUTERR_BUSY) {
-                m_enabledMutex.lock();
-                m_waitEnabled.wait(&m_enabledMutex, 500);
-                m_enabledMutex.unlock();
+                waitForStop(kConnectPollMillis);
             }
-
-            ++ timeout;
         }
         if (m_iShoutStatus == SHOUTERR_CONNECTED) {
         	setState(NETWORKSTREAMWORKER_STATE_READY);
@@ -629,13 +714,13 @@ bool ShoutConnection::processConnect() {
             kLogger.warning()
                     << "processConnect() socket error."
                     << "Is socket already in use?";
-        } else if (timeout >= kConnectRetries) {
+        } else if (m_iShoutStatus == SHOUTERR_BUSY && !checkStop()) {
             // Not translated, because shout_get_error() returns also English only
             m_lastErrorStr = QStringLiteral("Connection establishment time-out");
             kLogger.warning()
                     << "processConnect() error:"
                     << m_iShoutStatus << m_lastErrorStr;
-        } else if (m_pProfile->getEnabled()) {
+        } else if (!checkStop()) {
             m_lastErrorStr = shout_get_error(m_pShout);
             kLogger.warning()
                     << "processConnect() error:"
@@ -648,10 +733,10 @@ bool ShoutConnection::processConnect() {
     // delete m_encoder calls write() check if it will be exit early
     DEBUG_ASSERT(m_iShoutStatus != SHOUTERR_CONNECTED);
     m_encoder.reset();
-    if (m_pProfile->getEnabled()) {
-        setStatus(BroadcastProfile::STATUS_FAILURE);
-    } else {
+    if (checkStop()) {
         setStatus(BroadcastProfile::STATUS_UNCONNECTED);
+    } else {
+        setStatus(BroadcastProfile::STATUS_FAILURE);
     }
     kLogger.debug() << "processConnect() returning false";
     return false;
@@ -957,6 +1042,10 @@ void ShoutConnection::infoDialog(const QString& text, const QString& detailedInf
 }
 
 bool ShoutConnection::waitForRetry() {
+    if (checkStop()) {
+        return false;
+    }
+
     if (m_limitReconnects &&
             m_retryCount >= m_maximumRetries) {
         return false;
@@ -973,14 +1062,9 @@ bool ShoutConnection::waitForRetry() {
     }
 
     if (delay > 0) {
-        m_enabledMutex.lock();
-        m_waitEnabled.wait(&m_enabledMutex, static_cast<unsigned long>(delay * 1000));
-        m_enabledMutex.unlock();
-        if (!m_pProfile->getEnabled()) {
-            return false;
-        }
+        waitForStop(static_cast<qint64>(delay * 1000));
     }
-    return true;
+    return !checkStop();
 }
 
 void ShoutConnection::tryReconnect() {
@@ -992,6 +1076,12 @@ void ShoutConnection::tryReconnect() {
         if (processConnect()) {
             break;
         }
+    }
+
+    // Turned off by the user, which is not a failure
+    if (getStatus() != BroadcastProfile::STATUS_CONNECTED && checkStop()) {
+        setStatus(BroadcastProfile::STATUS_UNCONNECTED);
+        return;
     }
 
     if (getStatus() == BroadcastProfile::STATUS_FAILURE) {
@@ -1040,6 +1130,9 @@ void ShoutConnection::run() {
     }
 
     if (!processConnect()) {
+        if (checkStop()) {
+            return;
+        }
         errorDialog(tr("Can't connect to streaming server"),
                 m_lastErrorStr + "\n\n" +
                         tr("Please check your connection to the Internet and "
@@ -1052,7 +1145,7 @@ void ShoutConnection::run() {
 
     while(true) {
         // Stop the thread if broadcasting is turned off
-        if (!m_pProfile->getEnabled() || !m_broadcastEnabled.toBool() ||
+        if (checkStop() ||
                 getStatus() == BroadcastProfile::STATUS_FAILURE ||
                 getStatus() == BroadcastProfile::STATUS_UNCONNECTED) {
             m_threadWaiting = false;

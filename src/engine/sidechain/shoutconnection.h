@@ -60,6 +60,11 @@ class ShoutConnection
     bool threadWaiting() override;
     void run() override;
 
+    // Asks the thread to disconnect and end, without waiting for it.
+    void requestStop();
+    // Ends the thread and waits for it.
+    void stop();
+
     BroadcastProfilePtr profile() {
         return m_pProfile;
     }
@@ -74,6 +79,13 @@ class ShoutConnection
   signals:
     void broadcastDisconnected();
     void broadcastConnected();
+
+  public slots:
+    // Makes the thread re-check whether it has to stop. Thread safe.
+    void wake();
+
+  private slots:
+    void slotFinished();
 
   private:
     bool processConnect();
@@ -106,6 +118,14 @@ class ShoutConnection
     QByteArray encodeString(const QString& string);
 
     bool waitForRetry();
+    // Waits for the given time, or less if the thread has to stop.
+    void waitForStop(qint64 timeoutMillis);
+    // True if the connection is turned off or requestStop() was called.
+    bool stopRequested() const;
+    // Like stopRequested(), but once true it stays true until the thread is
+    // started again. For use by the connection thread.
+    bool checkStop();
+    bool isStopping();
 
     void tryReconnect();
     void insertMetaData(const char *name, const char *value);
@@ -141,6 +161,11 @@ class ShoutConnection
     bool m_protocol_is_shoutcast;
     bool m_ogg_dynamic_update;
     QAtomicInt m_threadWaiting;
+    QAtomicInt m_stopRequested;
+    // Guarded by m_enabledMutex
+    bool m_stopping;
+    // Only used by the thread that owns this object
+    bool m_restartWhenFinished;
     QSemaphore m_readSema;
     QSharedPointer<FIFO<CSAMPLE>> m_pOutputFifo;
 

@@ -2033,8 +2033,9 @@ bool TrackDAO::verifyRemainingTracks(
     // TODO(kain88) check if all others are marked with 0 again
     query.setForwardOnly(true);
     query.prepare(
-            "SELECT location, fs_deleted "
+            "SELECT track_locations.location, fs_deleted, library.id AS track_id "
             "FROM track_locations "
+            "LEFT JOIN library ON library.location=track_locations.id "
             "WHERE needs_verification = 1");
     if (!query.exec()) {
         LOG_FAILED_QUERY(query);
@@ -2048,6 +2049,8 @@ bool TrackDAO::verifyRemainingTracks(
 
     const int fsDeletedColumn = query.record().indexOf("fs_deleted");
     const int locationColumn = query.record().indexOf("location");
+    const int trackIdColumn = query.record().indexOf("track_id");
+    QSet<TrackId> changedTrackIds;
     QString trackLocation;
     while (query.next()) {
         trackLocation = query.value(locationColumn).toString();
@@ -2076,18 +2079,22 @@ bool TrackDAO::verifyRemainingTracks(
         }
         emit progressVerifyTracksOutside(trackLocation);
         if (fs_deleted != old_fs_deleded) {
-            // Emit update so e.g. the tack model knows.
-            // Otherwise the table view may still paint it with 'track missing'
-            // color even though it has been re-discovered.
-            TrackId id = getTrackIdByLocation(trackLocation);
+            // The id is invalid for locations that are not referenced
+            // by any track in the library.
+            const TrackId id(query.value(trackIdColumn));
             if (id.isValid()) {
-                QSet<TrackId> ids{id};
-                emit tracksChanged(ids);
+                changedTrackIds.insert(id);
             }
         }
         if (*pCancel) {
             return false;
         }
+    }
+    if (!changedTrackIds.isEmpty()) {
+        // Emit update so e.g. the tack model knows.
+        // Otherwise the table view may still paint it with 'track missing'
+        // color even though it has been re-discovered.
+        emit tracksChanged(changedTrackIds);
     }
     return true;
 }

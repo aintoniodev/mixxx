@@ -1,6 +1,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <QFile>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+
 #include "test/librarytest.h"
 #include "track/track.h"
 
@@ -128,6 +132,159 @@ TEST_F(TrackDAOTest, markTrackLocationsAsVerifiedRecoversPresentFilesOnly) {
             << "fs_deleted must be preserved for a file no longer in the directory";
     EXPECT_EQ(1, readQuery.value(1).toInt())
             << "needs_verification must remain set so verifyRemainingTracks can confirm deletion";
+}
+
+namespace {
+
+TrackId insertTrack(const QSqlDatabase& database, const QString& location) {
+    QSqlQuery query(database);
+    query.prepare(
+            "INSERT INTO track_locations (location,fs_deleted,needs_verification) "
+            "VALUES (:location,0,1)");
+    query.bindValue(":location", location);
+    EXPECT_TRUE(query.exec());
+    const QVariant locationId = query.lastInsertId();
+    query.prepare("INSERT INTO library (location) VALUES (:location)");
+    query.bindValue(":location", locationId);
+    EXPECT_TRUE(query.exec());
+    return TrackId(query.lastInsertId());
+}
+
+} // namespace
+
+TEST_F(TrackDAOTest, verifyRemainingTracksEmitsAllChangedTracks) {
+    TrackDAO& trackDAO = internalCollection()->getTrackDAO();
+
+    QTemporaryDir libraryDir;
+    QTemporaryDir outsideDir;
+    ASSERT_TRUE(libraryDir.isValid());
+    ASSERT_TRUE(outsideDir.isValid());
+
+    const auto addTrack = [this](const QString& location) {
+        return insertTrack(dbConnection(), location);
+    };
+    const auto setState = [this](const QString& location,
+                                  int fsDeleted,
+                                  int needsVerification) {
+        QSqlQuery query(dbConnection());
+        query.prepare(
+                "UPDATE track_locations "
+                "SET fs_deleted=:fs_deleted, needs_verification=:needs_verification "
+                "WHERE location=:location");
+        query.bindValue(":fs_deleted", fsDeleted);
+        query.bindValue(":needs_verification", needsVerification);
+        query.bindValue(":location", location);
+        return query.exec() && query.numRowsAffected() == 1;
+    };
+    const auto isDeleted = [this](const QString& location) {
+        QSqlQuery query(dbConnection());
+        query.prepare(
+                "SELECT fs_deleted, needs_verification FROM track_locations "
+                "WHERE location=:location");
+        query.bindValue(":location", location);
+        EXPECT_TRUE(query.exec() && query.next());
+        EXPECT_EQ(0, query.value(1).toInt()) << location.toStdString();
+        return query.value(0).toInt() == 1;
+    };
+    const auto createFile = [](const QString& location) {
+        QFile file(location);
+        return file.open(QIODevice::WriteOnly);
+    };
+
+    // Inside of the library, not found by the scan
+    const QString missing1 = libraryDir.filePath("missing 'one'.mp3");
+    const QString missing2 = libraryDir.filePath("missing2.mp3");
+    const QString stillMissing = libraryDir.filePath("still_missing.mp3");
+    const QString verified = libraryDir.filePath("verified.mp3");
+    // Outside of the library
+    const QString outsideMissing = outsideDir.filePath("missing.mp3");
+    const QString outsideFound = outsideDir.filePath("found.mp3");
+    const QString outsideUnchanged = outsideDir.filePath("unchanged.mp3");
+    // Not referenced by any track
+    const QString orphaned = libraryDir.filePath("orphaned.mp3");
+
+    // The ids of tracks and locations must differ
+    const TrackId orphanedId = addTrack(orphaned);
+    ASSERT_TRUE(orphanedId.isValid());
+    QSqlQuery query(dbConnection());
+    ASSERT_TRUE(query.exec("DELETE FROM library"));
+    ASSERT_TRUE(query.exec("UPDATE sqlite_sequence SET seq=100 WHERE name='library'"));
+
+    const TrackId missing1Id = addTrack(missing1);
+    const TrackId verifiedId = addTrack(verified);
+    const TrackId missing2Id = addTrack(missing2);
+    const TrackId stillMissingId = addTrack(stillMissing);
+    const TrackId outsideMissingId = addTrack(outsideMissing);
+    const TrackId outsideFoundId = addTrack(outsideFound);
+    const TrackId outsideUnchangedId = addTrack(outsideUnchanged);
+    ASSERT_TRUE(verifiedId.isValid());
+    ASSERT_TRUE(stillMissingId.isValid());
+    ASSERT_TRUE(outsideUnchangedId.isValid());
+
+    ASSERT_TRUE(createFile(outsideFound));
+    ASSERT_TRUE(createFile(outsideUnchanged));
+
+    ASSERT_TRUE(setState(missing1, 0, 1));
+    ASSERT_TRUE(setState(missing2, 0, 1));
+    ASSERT_TRUE(setState(stillMissing, 1, 1));
+    ASSERT_TRUE(setState(verified, 0, 0));
+    ASSERT_TRUE(setState(outsideMissing, 0, 1));
+    ASSERT_TRUE(setState(outsideFound, 1, 1));
+    ASSERT_TRUE(setState(outsideUnchanged, 0, 1));
+    ASSERT_TRUE(setState(orphaned, 0, 1));
+
+    QSignalSpy changedSpy(&trackDAO, &TrackDAO::tracksChanged);
+    QSignalSpy progressSpy(&trackDAO, &TrackDAO::progressVerifyTracksOutside);
+    const QList<mixxx::FileInfo> rootDirs{mixxx::FileInfo(libraryDir.path())};
+    const bool cancel = false;
+    ASSERT_TRUE(trackDAO.verifyRemainingTracks(rootDirs, &cancel));
+
+    ASSERT_EQ(1, changedSpy.count());
+    EXPECT_THAT(changedSpy.first().first().value<QSet<TrackId>>(),
+            UnorderedElementsAre(
+                    missing1Id, missing2Id, outsideMissingId, outsideFoundId));
+    EXPECT_EQ(7, progressSpy.count());
+
+    EXPECT_TRUE(isDeleted(missing1));
+    EXPECT_TRUE(isDeleted(missing2));
+    EXPECT_TRUE(isDeleted(stillMissing));
+    EXPECT_FALSE(isDeleted(verified));
+    EXPECT_TRUE(isDeleted(outsideMissing));
+    EXPECT_FALSE(isDeleted(outsideFound));
+    EXPECT_FALSE(isDeleted(outsideUnchanged));
+    EXPECT_TRUE(isDeleted(orphaned));
+
+    // Nothing left to verify
+    ASSERT_TRUE(trackDAO.verifyRemainingTracks(rootDirs, &cancel));
+    EXPECT_EQ(1, changedSpy.count());
+    EXPECT_EQ(7, progressSpy.count());
+}
+
+TEST_F(TrackDAOTest, verifyRemainingTracksCanceled) {
+    TrackDAO& trackDAO = internalCollection()->getTrackDAO();
+
+    QTemporaryDir libraryDir;
+    ASSERT_TRUE(libraryDir.isValid());
+    for (int i = 0; i < 3; ++i) {
+        const QString location = libraryDir.filePath(QStringLiteral("%1.mp3").arg(i));
+        ASSERT_TRUE(insertTrack(dbConnection(), location).isValid());
+    }
+
+    QSignalSpy changedSpy(&trackDAO, &TrackDAO::tracksChanged);
+    bool cancel = false;
+    QObject::connect(&trackDAO,
+            &TrackDAO::progressVerifyTracksOutside,
+            &trackDAO,
+            [&cancel] { cancel = true; });
+    // The caller discards all changes after the scan has been canceled
+    EXPECT_FALSE(trackDAO.verifyRemainingTracks(
+            {mixxx::FileInfo(libraryDir.path())}, &cancel));
+    EXPECT_EQ(0, changedSpy.count());
+    QSqlQuery query(dbConnection());
+    ASSERT_TRUE(query.exec(
+            "SELECT COUNT(*) FROM track_locations WHERE needs_verification=1"));
+    ASSERT_TRUE(query.next());
+    EXPECT_EQ(2, query.value(0).toInt());
 }
 
 TEST_F(TrackDAOTest, deletingHistoryPlaylistsUpdatesPlayCounter) {

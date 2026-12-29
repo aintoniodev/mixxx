@@ -81,6 +81,7 @@ ShoutConnection::ShoutConnection(BroadcastProfilePtr profile,
           m_stopRequested(false),
           m_stopping(false),
           m_restartWhenFinished(false),
+          m_fifoFlushed(false),
           m_retryCount(0),
           m_reconnectFirstDelay(0.0),
           m_reconnectPeriod(5.0),
@@ -702,6 +703,7 @@ bool ShoutConnection::processConnect() {
             if(m_pOutputFifo->readAvailable()) {
             	m_pOutputFifo->flushReadData(m_pOutputFifo->readAvailable());
             }
+            m_fifoFlushed = true;
             m_threadWaiting = true;
 
             setStatus(BroadcastProfile::STATUS_CONNECTED);
@@ -1176,12 +1178,18 @@ void ShoutConnection::run() {
                     &dataPtr2, &size2);
 
             // Push frames to the encoder.
+            m_fifoFlushed = false;
             process(dataPtr1, size1);
-            if (size2 > 0) {
+            if (size2 > 0 && !m_fifoFlushed) {
                 process(dataPtr2, size2);
             }
 
-            m_pOutputFifo->releaseReadRegions(readAvailable);
+            // A reconnect from within process() has already flushed the
+            // regions acquired above, releasing them again would move the
+            // read index past the write index.
+            if (!m_fifoFlushed) {
+                m_pOutputFifo->releaseReadRegions(readAvailable);
+            }
         }
     }
 

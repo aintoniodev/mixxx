@@ -166,6 +166,8 @@ class ShoutConnection
     bool m_stopping;
     // Only used by the thread that owns this object
     bool m_restartWhenFinished;
+    // Set when a (re)connect has discarded the content of the FIFO
+    bool m_fifoFlushed;
     QSemaphore m_readSema;
     QSharedPointer<FIFO<CSAMPLE>> m_pOutputFifo;
 

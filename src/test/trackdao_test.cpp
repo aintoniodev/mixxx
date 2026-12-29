@@ -6,6 +6,10 @@
 #include <QSignalSpy>
 #include <QTemporaryDir>
 
+#include <QCryptographicHash>
+#include <QThreadPool>
+
+#include "sources/mp3seekindexcache.h"
 #include "test/librarytest.h"
 #include "track/globaltrackcache.h"
 #include "track/track.h"
@@ -502,3 +506,32 @@ TEST_F(TrackDAOTest, getOrAddTrackWhenInsertFails) {
     EXPECT_FALSE(pTrack->getTitle().isEmpty());
 }
 #endif
+TEST_F(TrackDAOTest, purgeRemovesMp3SeekIndex) {
+    const QDir cacheDir(getTestDataDir().filePath("mp3seekindex"));
+    ASSERT_TRUE(cacheDir.mkpath("."));
+    mixxx::Mp3SeekIndexCache::configure(cacheDir.path());
+
+    QList<TrackRef> trackRefs;
+    QStringList indexFilePaths;
+    for (const auto& fileName : {QStringLiteral("a.mp3"), QStringLiteral("b.mp3")}) {
+        const mixxx::FileInfo fileInfo(getTestDataDir(), fileName);
+        mixxxtest::copyFile(getTestDir().filePath("id3-test-data/cover-test-vbr.mp3"),
+                fileInfo.location());
+        const TrackPointer pTrack = getOrAddTrackByLocation(fileInfo.location());
+        ASSERT_TRUE(pTrack);
+        trackRefs.append(TrackRef::fromFileInfo(fileInfo, pTrack->getId()));
+        indexFilePaths.append(cacheDir.filePath(QString::fromLatin1(
+                QCryptographicHash::hash(
+                        fileInfo.location().toUtf8(), QCryptographicHash::Sha1)
+                        .toHex())));
+        QFile file(indexFilePaths.last());
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    }
+
+    trackCollectionManager()->purgeTracks({trackRefs.first()});
+    QThreadPool::globalInstance()->waitForDone();
+    mixxx::Mp3SeekIndexCache::configure(QString());
+
+    EXPECT_FALSE(QFile::exists(indexFilePaths.first()));
+    EXPECT_TRUE(QFile::exists(indexFilePaths.last()));
+}

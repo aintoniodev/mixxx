@@ -1138,6 +1138,7 @@ add_library(mixxx-lib STATIC EXCLUDE_FROM_ALL
   src/sources/audiosourcestereoproxy.cpp
   src/sources/metadatasource.cpp
   src/sources/metadatasourcetaglib.cpp
+  src/sources/mp3seekindexcache.cpp
   src/sources/readaheadframebuffer.cpp
   src/sources/soundsource.cpp
   src/sources/soundsourceflac.cpp
@@ -2257,6 +2258,7 @@ if(BUILD_TESTING)
     src/test/midicontrollertest.cpp
     src/test/mixxxtest.cpp
     src/test/mock_networkaccessmanager.cpp
+    src/test/mp3seekindexcache_test.cpp
     src/test/musicbrainzrecordingstasktest.cpp
     src/test/performancetimer_test.cpp
     src/test/playcountertest.cpp

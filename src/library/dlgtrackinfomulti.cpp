@@ -4,6 +4,7 @@
 #include <QListView>
 #include <QStyleFactory>
 #include <QtDebug>
+#include <utility>
 
 #include "defs_urls.h"
 #include "library/coverartcache.h"
@@ -645,6 +646,12 @@ void DlgTrackInfoMulti::resizeEvent(QResizeEvent* pEvent) {
     // Also clamp height of the cover's parent widget. Keeping its height minimal
     // can't be accomplished with QSizePolicies alone unfortunately.
     coverWidget->setFixedHeight(totalHeight);
+}
+
+QList<TrackPointer> DlgTrackInfoMulti::takeTracks() {
+    disconnectTracksChanged();
+    const auto loadedTracks = std::exchange(m_pLoadedTracks, {});
+    return loadedTracks.values();
 }
 
 void DlgTrackInfoMulti::saveTracks() {

@@ -106,6 +106,25 @@ class TrackCollectionManager: public QObject,
     };
     SaveTrackResult saveTrack(const TrackPointer& pTrack) const;
 
+    /// The maximum number of tracks that are saved in a single database
+    /// transaction. Other threads have to wait for the write lock while
+    /// the transaction is active.
+    static constexpr int kMaxTracksPerTransaction = 100;
+
+    /// Check if the track is modified and could be saved together with
+    /// other tracks in a single database transaction. Tracks that also
+    /// affect files or external collections must be saved individually.
+    bool canSaveInTransaction(const TrackPointer& pTrack) const;
+
+    /// Same as saveTrack() for each track, but with only a few database
+    /// transactions.
+    void saveTracks(const QList<TrackPointer>& tracks) const;
+
+    /// Drop the references to the given tracks. Has the same effect as
+    /// destroying the list, but modified tracks that are not referenced
+    /// elsewhere are saved with only a few database transactions.
+    void releaseTracks(QList<TrackPointer>&& tracks) const;
+
   signals:
     void libraryScanStarted();
     void libraryScanFinished();
@@ -130,6 +149,7 @@ class TrackCollectionManager: public QObject,
     SaveTrackResult saveTrack(
             Track* pTrack,
             TrackMetadataExportMode mode) const;
+    bool shouldExportTrackMetadata(const Track& track) const;
     ExportTrackMetadataResult exportTrackMetadataBeforeSaving(
             Track* pTrack,
             TrackMetadataExportMode mode) const;

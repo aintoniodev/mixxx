@@ -76,6 +76,14 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
     // Only used by friend class TrackCollection, but public for testing!
     bool saveTrack(Track* pTrack) const;
 
+    /// Save multiple modified tracks in a single transaction.
+    ///
+    /// Either all or none of the tracks are saved. All tracks are still
+    /// (or again) marked as dirty if false is returned.
+    ///
+    /// The caller must hold a strong reference to each track.
+    bool saveTracks(const QList<Track*>& tracks) const;
+
     /// Update the play counter properties according to the corresponding
     /// aggregated properties obtained from the played history.
     bool updatePlayCounterFromPlayedHistory(
@@ -181,6 +189,8 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
     void addTracksFinish(bool rollback = false);
 
     bool updateTrack(const Track& track) const;
+    /// Requires that the caller has started a transaction
+    bool updateTrackInTransaction(const Track& track) const;
 
     bool hideTracks(
             const QList<TrackId>& trackIds) const;

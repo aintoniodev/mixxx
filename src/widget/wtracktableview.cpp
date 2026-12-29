@@ -794,7 +794,7 @@ void WTrackTableView::dropEvent(QDropEvent * event) {
         // you can't have an empty playlist. :)
 
         // Save a list of rows (just plain ints) so we don't get screwed over
-        // when the QModelIndexes all become invalid (eg. after moveTrack()
+        // when the QModelIndexes all become invalid (eg. after moveTracks()
         // or addTrack())
         QList<int> selectedRows = getSelectedRowNumbers();
         if (selectedRows.isEmpty()) {
@@ -970,18 +970,8 @@ void WTrackTableView::moveRows(QList<int> selectedRowsIn, int destRow) {
         return;
     }
 
-    // Note(RRyan/Max Linke):
-    // The biggest subtlety in the way I've done this track reordering code
-    // is that as soon as we've moved ANY track, all of our QModelIndexes probably
-    // get screwed up. The starting point for the logic below is to say screw
-    // the QModelIndexes, and just keep a list of row numbers to work from.
-    // That ends up making the logic simpler and the behavior totally predictable,
-    // which lets us do nice things like "restore" the selection model.
-
-    // The model indices are sorted so that we remove the tracks from the table
-    // in ascending order. This is necessary because if track A is above track B in
-    // the table, and you remove track A, the model index for track B will change.
-    // Sorting the indices first means we don't have to worry about this.
+    // Moving the tracks invalidates all QModelIndexes. That's why we keep a list
+    // of row numbers to restore the selection afterwards.
     QList<int> selectedRows = std::move(selectedRowsIn);
 
     // An invalid destination row means we're supposed to move the selection to the end.
@@ -1024,38 +1014,17 @@ void WTrackTableView::moveRows(QList<int> selectedRowsIn, int destRow) {
         }
     }
 
-    if (destRow < firstSelRow) {
-        // If we're moving the tracks UP, reverse the order of the row selection
-        // to make the algorithm below work as it is
-        std::sort(selectedRows.begin(),
-                selectedRows.end(),
-                std::greater<int>());
-    } else { // Down
-        if (destRow > lastSelRow) {
-            // If we're moving the tracks DOWN, adjust the first row to reselect
-            selectionRestoreStartRow =
-                    selectionRestoreStartRow - selectedRowCount;
-        }
+    if (destRow > lastSelRow) {
+        // If we're moving the tracks DOWN, adjust the first row to reselect
+        selectionRestoreStartRow -= selectedRowCount;
     }
 
-    // For each row that needs to be moved...
-    while (!selectedRows.isEmpty()) {
-        int movedRow = selectedRows.takeFirst(); // Remember it's row index
-        // Move it
-        pTrackModel->moveTrack(model()->index(movedRow, 0), model()->index(destRow, 0));
-
-        // Move the row indices for rows that got bumped up
-        // into the void we left, or down because of the new spot
-        // we're taking.
-        for (int i = 0; i < selectedRows.count(); i++) {
-            if ((selectedRows[i] > movedRow) && ((destRow > selectedRows[i]))) {
-                selectedRows[i] = selectedRows[i] - 1;
-            } else if ((selectedRows[i] < movedRow) &&
-                    (destRow < selectedRows[i])) {
-                selectedRows[i] = selectedRows[i] + 1;
-            }
-        }
+    QModelIndexList selectedIndices;
+    selectedIndices.reserve(selectedRows.size());
+    for (const int row : std::as_const(selectedRows)) {
+        selectedIndices.append(model()->index(row, 0));
     }
+    pTrackModel->moveTracks(selectedIndices, model()->index(destRow, 0));
 
     // Set current index.
     // TODO If we moved down, pick the last selected row?

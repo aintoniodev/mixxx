@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QObject>
 #include <QSet>
+#include <functional>
 
 #include "library/dao/dao.h"
 #include "track/trackid.h"
@@ -112,6 +113,11 @@ class PlaylistDAO : public QObject, public virtual DAO {
     // moved Track to a new position
     void moveTrack(const int playlistId,
             const int oldPosition, const int newPosition);
+    // Move the tracks at the given positions in front of the track at
+    // destPosition. The moved tracks keep their relative order.
+    void moveTracks(const int playlistId,
+            const QList<int>& positions,
+            const int destPosition);
     // shuffles all tracks in the position List
     void shuffleTracks(const int playlistId, const QList<int>& positions, const QHash<int,TrackId>& allIds);
     bool isTrackInPlaylist(TrackId trackId, const int playlistId) const;
@@ -143,13 +149,15 @@ class PlaylistDAO : public QObject, public virtual DAO {
     bool removeTracksFromPlaylist(int playlistId, int startIndex);
     void removeTracksFromPlaylistInner(int playlistId, int position);
     void removeTracksFromPlaylistByIdInner(int playlistId, TrackId trackId);
+    // Sets the position of every track in the playlist to newPosition(position).
+    // Needs to be called inside a transaction.
+    bool updatePositions(int playlistId, const std::function<int(int)>& newPosition);
     void searchForDuplicateTrack(const int fromPosition,
-                                 const int toPosition,
-                                 TrackId trackID,
-                                 const int excludePosition,
-                                 const int otherTrackPosition,
-                                 const QHash<int,TrackId>* pTrackPositionIds,
-                                 int* pTrackDistance);
+            const int toPosition,
+            const QList<int>& trackPositions,
+            const int excludePosition,
+            const int otherTrackPosition,
+            int* pTrackDistance);
     void populatePlaylistMembershipCache();
 
     QMultiHash<TrackId, int> m_playlistsTrackIsIn;

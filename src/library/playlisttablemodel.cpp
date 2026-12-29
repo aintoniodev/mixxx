@@ -273,31 +273,38 @@ void PlaylistTableModel::removeTracks(const QModelIndexList& indices) {
     }
 }
 
-void PlaylistTableModel::moveTrack(const QModelIndex& sourceIndex,
+void PlaylistTableModel::moveTracks(const QModelIndexList& sourceIndices,
         const QModelIndex& destIndex) {
-    int playlistPositionColumn = fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION);
-
-    int newPosition = destIndex.sibling(destIndex.row(), playlistPositionColumn).data().toInt();
-    int oldPosition = sourceIndex.sibling(sourceIndex.row(), playlistPositionColumn).data().toInt();
-
-    if (newPosition > oldPosition) {
-        // new position moves up due to closing the gap of the old position
-        --newPosition;
-    }
-
-    //qDebug() << "old pos" << oldPosition << "new pos" << newPosition;
-    if (newPosition < 0 || newPosition == oldPosition) {
-        // Invalid for the position to be 0 or less.
-        // or no move at all
+    if (sourceIndices.isEmpty()) {
         return;
-    } else if (newPosition == 0) {
-        // Dragged out of bounds, which is past the end of the rows...
-        newPosition = m_pTrackCollectionManager->internalCollection()->getPlaylistDAO().getMaxPosition(m_iPlaylistId);
     }
 
-    m_pTrackCollectionManager->internalCollection()->getPlaylistDAO().moveTrack(m_iPlaylistId, oldPosition, newPosition);
+    PlaylistDAO& playlistDao =
+            m_pTrackCollectionManager->internalCollection()->getPlaylistDAO();
+    const QList<int> positions = getSelectedPositions(sourceIndices);
+    const int positionColumn = fieldIndex(ColumnCache::COLUMN_PLAYLISTTRACKSTABLE_POSITION);
+    int destPosition = destIndex.siblingAtColumn(positionColumn).data().toInt();
+    if (destPosition < 0) {
+        return;
+    } else if (destPosition == 0) {
+        // Dragged out of bounds, which is past the end of the rows...
+        destPosition = playlistDao.getMaxPosition(m_iPlaylistId) + 1;
+    }
 
-    if (oldPosition == 1 || newPosition == 1) {
+    if (positions.size() == 1) {
+        const int oldPosition = positions.first();
+        // new position moves up due to closing the gap of the old position
+        const int newPosition = destPosition > oldPosition ? destPosition - 1 : destPosition;
+        if (newPosition == oldPosition) {
+            // no move at all
+            return;
+        }
+        playlistDao.moveTrack(m_iPlaylistId, oldPosition, newPosition);
+    } else {
+        playlistDao.moveTracks(m_iPlaylistId, positions, destPosition);
+    }
+
+    if (destPosition == 1 || positions.contains(1)) {
         emit firstTrackChanged();
     }
 }

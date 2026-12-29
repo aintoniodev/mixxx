@@ -126,6 +126,16 @@ bool createLibraryTable(QSqlDatabase& database, const QString& tableName) {
         return false;
     }
 
+    // Every track and every playlist entry of a device is looked up by these
+    // columns while its database is imported.
+    query.prepare("CREATE INDEX IF NOT EXISTS idx_" + tableName +
+            "_rb_id_device ON " + tableName + " (rb_id, device);");
+
+    if (!query.exec()) {
+        LOG_FAILED_QUERY(query);
+        return false;
+    }
+
     return true;
 }
 

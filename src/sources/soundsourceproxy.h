@@ -14,6 +14,8 @@ class FileInfo;
 
 } // namespace mixxx
 
+class CoverInfoGuesser;
+
 /// Creates sound sources for tracks. Only intended to be used
 /// in a narrow scope and not shareable between multiple threads!
 class SoundSourceProxy {
@@ -174,10 +176,15 @@ class SoundSourceProxy {
     /// properly. The application log will contain warning messages for a detailed
     /// analysis in case unexpected behavior has been reported.
     ///
+    /// The optional CoverInfoGuesser avoids listing the same folder repeatedly
+    /// when updating multiple tracks in a row. By default the folder of the
+    /// track is always listed anew.
+    ///
     /// Returns true if the track has been modified and false otherwise.
     UpdateTrackFromSourceResult updateTrackFromSource(
             UpdateTrackFromSourceMode mode,
-            const SyncTrackMetadataParams& syncParams);
+            const SyncTrackMetadataParams& syncParams,
+            CoverInfoGuesser* pCoverInfoGuesser = nullptr);
 
     /// Opening the audio source through the proxy will update the
     /// audio properties of the corresponding track object. Returns

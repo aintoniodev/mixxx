@@ -1,5 +1,7 @@
 #include "util/db/sqltransaction.h"
 
+#include <QSqlQuery>
+
 #include "util/logger.h"
 #include "util/assert.h"
 
@@ -8,8 +10,23 @@ namespace {
 
 const mixxx::Logger kLogger("SqlTransaction");
 
-inline
-bool beginTransaction(QSqlDatabase database) {
+bool execStatement(const QSqlDatabase& database, const QString& statement) {
+    return QSqlQuery(database).exec(statement);
+}
+
+bool begin(QSqlDatabase* pDatabase, SqlTransaction::Mode mode) {
+    switch (mode) {
+    case SqlTransaction::Mode::Immediate:
+        return execStatement(*pDatabase, QStringLiteral("BEGIN IMMEDIATE"));
+    case SqlTransaction::Mode::Savepoint:
+        return execStatement(*pDatabase, QStringLiteral("SAVEPOINT nested"));
+    case SqlTransaction::Mode::Deferred:
+        break;
+    }
+    return pDatabase->transaction();
+}
+
+inline bool beginTransaction(QSqlDatabase database, SqlTransaction::Mode mode) {
     if (!database.isOpen()) {
         // Should only happen during tests
         kLogger.warning()
@@ -17,7 +34,7 @@ bool beginTransaction(QSqlDatabase database) {
                 << database.connectionName();
         return false;
     }
-    if (database.transaction()) {
+    if (begin(&database, mode)) {
         if (kLogger.debugEnabled()) {
             kLogger.debug()
                     << "Started new SQL database transaction on"
@@ -35,15 +52,18 @@ bool beginTransaction(QSqlDatabase database) {
 } // anonymous namespace
 
 SqlTransaction::SqlTransaction(
-        const QSqlDatabase& database)
-    : m_database(database), // implicitly shared (not copied)
-      m_active(beginTransaction(m_database)) {
+        const QSqlDatabase& database,
+        Mode mode)
+        : m_database(database), // implicitly shared (not copied)
+          m_mode(mode),
+          m_active(beginTransaction(m_database, mode)) {
 }
 
 SqlTransaction::SqlTransaction(
         SqlTransaction&& other)
-    : m_database(std::move(other.m_database)), // implicitly shared (not moved)
-      m_active(other.m_active) {
+        : m_database(std::move(other.m_database)), // implicitly shared (not moved)
+          m_mode(other.m_mode),
+          m_active(other.m_active) {
     other.release();
 }
 
@@ -64,7 +84,10 @@ bool SqlTransaction::commit() {
                 << "Failed to commit transaction: No open SQL database connection";
         return false;
     }
-    if (m_database.commit()) {
+    const bool committed = m_mode == Mode::Savepoint
+            ? execStatement(m_database, QStringLiteral("RELEASE nested"))
+            : m_database.commit();
+    if (committed) {
         if (kLogger.debugEnabled()) {
             kLogger.debug()
                     << "Committed SQL database transaction on"
@@ -87,7 +110,12 @@ bool SqlTransaction::rollback() {
                 << "Failed to rollback transaction: No open SQL database connection";
         return false;
     }
-    if (m_database.rollback()) {
+    // Rolling back to a savepoint doesn't remove it
+    const bool rolledBack = m_mode == Mode::Savepoint
+            ? execStatement(m_database, QStringLiteral("ROLLBACK TO nested")) &&
+                    execStatement(m_database, QStringLiteral("RELEASE nested"))
+            : m_database.rollback();
+    if (rolledBack) {
         if (kLogger.debugEnabled()) {
             kLogger.debug()
                     << "Rolled back SQL database transaction on"

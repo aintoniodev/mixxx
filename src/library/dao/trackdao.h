@@ -14,8 +14,8 @@
 #include "preferences/usersettings.h"
 #include "track/globaltrackcache.h"
 #include "util/class.h"
+#include "util/db/sqltransaction.h"
 
-class SqlTransaction;
 class PlaylistDAO;
 class AnalysisDao;
 class CueDAO;
@@ -157,6 +157,20 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
             const TrackRef& trackRef,
             bool* pAlreadyInLibrary = nullptr);
 
+    // Combine all calls of getOrAddTrack() and saveTrack() until
+    // commitTrackBatch() into a single transaction. A track that fails to be
+    // added or saved doesn't affect the others. Missing cover art of an added
+    // track is guessed synchronously before continuing with the next track.
+    //
+    // Returns false without waiting if the database is locked by another
+    // connection. Tracks are then added and saved individually.
+    bool beginTrackBatch();
+    // If committing fails then all tracks that have been added by the batch
+    // are gone and false is returned.
+    bool commitTrackBatch();
+    void finishTrackWithoutCoverInBatch();
+    SqlTransaction::Mode transactionMode() const;
+
     void addTracksPrepare();
     TrackId addTracksAddTrack(
             const TrackPointer& pTrack,
@@ -217,6 +231,9 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
     int m_queryLibraryMixxxDeletedColumn;
 
     QSet<TrackId> m_tracksAddedSet;
+
+    struct TrackBatch;
+    std::unique_ptr<TrackBatch> m_pBatch;
 
     DISALLOW_COPY_AND_ASSIGN(TrackDAO);
     mutable QSqlQuery m_lastAddedToHistoryQuery;

@@ -1,6 +1,8 @@
 #include "library/baseexternallibraryfeature.h"
 
+#include <QElapsedTimer>
 #include <QMenu>
+#include <QThread>
 
 #include "library/basesqltablemodel.h"
 #include "library/library.h"
@@ -15,6 +17,12 @@
 namespace {
 
 const mixxx::Logger kLogger("BaseExternalLibraryFeature");
+
+// Other threads that need to write into the database fail after waiting for
+// 5 seconds (default busy timeout of QSQLITE). While waiting they check every
+// 100 ms if the database is still locked.
+constexpr qint64 kMaxBatchDurationMillis = 3000;
+constexpr unsigned long kBatchPauseMillis = 150;
 
 } // namespace
 
@@ -191,12 +199,10 @@ void BaseExternalLibraryFeature::appendTrackIdsFromRightClickIndex(
             Qt::AscendingOrder);
     pPlaylistModelToAdd->select();
 
-    // Copy Tracks
-    const int rows = pPlaylistModelToAdd->rowCount();
-    for (int i = 0; i < rows; ++i) {
-        QModelIndex index = pPlaylistModelToAdd->index(i, 0);
+    const auto appendTrackId = [&](int row) {
+        QModelIndex index = pPlaylistModelToAdd->index(row, 0);
         VERIFY_OR_DEBUG_ASSERT(index.isValid()) {
-            continue;
+            return;
         }
         const TrackId trackId = pPlaylistModelToAdd->getTrackId(index);
         if (!trackId.isValid()) {
@@ -205,7 +211,7 @@ void BaseExternalLibraryFeature::appendTrackIdsFromRightClickIndex(
                     << pPlaylistModelToAdd->getTrackUrl(index)
                     << "to playlist"
                     << *pPlaylist;
-            continue;
+            return;
         }
         if (kLogger.traceEnabled()) {
             kLogger.trace()
@@ -215,6 +221,35 @@ void BaseExternalLibraryFeature::appendTrackIdsFromRightClickIndex(
                     << *pPlaylist;
         }
         trackIds->append(trackId);
+    };
+
+    // Copy Tracks
+    const auto* pTrackCollectionManager = m_pLibrary->trackCollectionManager();
+    const int rows = pPlaylistModelToAdd->rowCount();
+    int row = 0;
+    while (row < rows) {
+        if (!pTrackCollectionManager->beginTrackBatch()) {
+            appendTrackId(row++);
+            continue;
+        }
+        const int firstRow = row;
+        const auto numTrackIds = trackIds->size();
+        QElapsedTimer timer;
+        timer.start();
+        do {
+            appendTrackId(row++);
+        } while (row < rows && !timer.hasExpired(kMaxBatchDurationMillis));
+        if (!pTrackCollectionManager->commitTrackBatch()) {
+            // Try again without a batch
+            trackIds->erase(trackIds->begin() + numTrackIds, trackIds->end());
+            for (int i = firstRow; i < row; ++i) {
+                appendTrackId(i);
+            }
+        }
+        if (row < rows) {
+            // Let other threads that are waiting for the database proceed
+            QThread::msleep(kBatchPauseMillis);
+        }
     }
 }
 

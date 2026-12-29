@@ -30,7 +30,6 @@
 #include "util/db/fwdsqlquery.h"
 #include "util/db/sqlite.h"
 #include "util/db/sqlstringformatter.h"
-#include "util/db/sqltransaction.h"
 #include "util/fileaccess.h"
 #include "util/fileinfo.h"
 #include "util/logger.h"
@@ -77,6 +76,18 @@ QString locationPathPrefixFromRootDir(const QDir& rootDir) {
 }
 
 } // anonymous namespace
+
+struct TrackDAO::TrackBatch {
+    explicit TrackBatch(const QSqlDatabase& database)
+            : transaction(database, SqlTransaction::Mode::Immediate) {
+    }
+
+    SqlTransaction transaction;
+    QSet<TrackId> addedTrackIds;
+    // The most recently added track if it needs to be checked for cover art
+    TrackPointer pTrackWithoutCover;
+    CoverInfoGuesser coverInfoGuesser;
+};
 
 TrackDAO::TrackDAO(CueDAO& cueDao,
                    PlaylistDAO& playlistDao,
@@ -389,7 +400,7 @@ void TrackDAO::addTracksPrepare() {
         addTracksFinish(true);
     }
     // Start the transaction
-    m_pTransaction = std::make_unique<SqlTransaction>(m_database);
+    m_pTransaction = std::make_unique<SqlTransaction>(m_database, transactionMode());
 
     m_pQueryTrackLocationInsert = std::make_unique<QSqlQuery>(m_database);
     m_pQueryTrackLocationSelect = std::make_unique<QSqlQuery>(m_database);
@@ -520,6 +531,9 @@ void TrackDAO::addTracksFinish(bool rollback) {
             m_tracksAddedSet.clear();
         } else {
             m_pTransaction->commit();
+            if (m_pBatch) {
+                m_pBatch->addedTrackIds.unite(m_tracksAddedSet);
+            }
         }
     }
     m_pQueryTrackLocationInsert.reset();
@@ -1647,7 +1661,7 @@ bool TrackDAO::updateTrack(const Track& track) const {
                     << trackId
                     << track.getLocation();
 
-    SqlTransaction transaction(m_database);
+    SqlTransaction transaction(m_database, transactionMode());
     // PerformanceTimer time;
     // time.start();
 
@@ -2228,6 +2242,7 @@ TrackPointer TrackDAO::getOrAddTrack(
     VERIFY_OR_DEBUG_ASSERT(trackRef.hasLocation()) {
         return {};
     }
+    finishTrackWithoutCoverInBatch();
     TrackPointer pTrack = GlobalTrackCacheLocker().lookupTrackByRef(trackRef);
     if (!pTrack) {
         // track not cached
@@ -2264,11 +2279,75 @@ TrackPointer TrackDAO::getOrAddTrack(
     // If the track wasn't in the library already then it has not yet
     // been checked for cover art.
     if (!pAddedTrack->getCoverInfo().hasImage()) {
+        if (m_pBatch) {
+            // The caller is about to modify the track. Finish it later.
+            m_pBatch->pTrackWithoutCover = pAddedTrack;
+            return pAddedTrack;
+        }
         const auto future = guessTrackCoverInfoConcurrently(pAddedTrack);
         // Don't wait for the result and keep running in the background
         Q_UNUSED(future)
     }
     return pAddedTrack;
+}
+
+SqlTransaction::Mode TrackDAO::transactionMode() const {
+    return m_pBatch
+            ? SqlTransaction::Mode::Savepoint
+            : SqlTransaction::Mode::Deferred;
+}
+
+bool TrackDAO::beginTrackBatch() {
+    VERIFY_OR_DEBUG_ASSERT(!m_pBatch && !m_pTransaction) {
+        return false;
+    }
+    // Don't wait for other connections
+    QSqlQuery query(m_database);
+    if (!query.exec(QStringLiteral("PRAGMA busy_timeout")) || !query.next()) {
+        LOG_FAILED_QUERY(query);
+        return false;
+    }
+    const int busyTimeoutMillis = query.value(0).toInt();
+    query.exec(QStringLiteral("PRAGMA busy_timeout=0"));
+    auto pBatch = std::make_unique<TrackBatch>(m_database);
+    query.exec(QStringLiteral("PRAGMA busy_timeout=%1").arg(busyTimeoutMillis));
+    if (!pBatch->transaction) {
+        return false;
+    }
+    m_pBatch = std::move(pBatch);
+    return true;
+}
+
+void TrackDAO::finishTrackWithoutCoverInBatch() {
+    if (m_pBatch && m_pBatch->pTrackWithoutCover) {
+        m_pBatch->coverInfoGuesser.guessAndSetCoverInfoForTrack(
+                m_pBatch->pTrackWithoutCover);
+        // Saves the track unless it is still referenced elsewhere
+        m_pBatch->pTrackWithoutCover.reset();
+    }
+}
+
+bool TrackDAO::commitTrackBatch() {
+    VERIFY_OR_DEBUG_ASSERT(m_pBatch) {
+        return false;
+    }
+    finishTrackWithoutCoverInBatch();
+    const auto pBatch = std::move(m_pBatch);
+    if (pBatch->transaction.commit()) {
+        return true;
+    }
+    kLogger.warning()
+            << "Failed to commit"
+            << pBatch->addedTrackIds.size()
+            << "added tracks";
+    pBatch->transaction.rollback();
+    for (const auto& trackId : std::as_const(pBatch->addedTrackIds)) {
+        GlobalTrackCacheLocker().purgeTrackId(trackId);
+    }
+    if (!pBatch->addedTrackIds.isEmpty()) {
+        emit tracksRemoved(pBatch->addedTrackIds);
+    }
+    return false;
 }
 
 mixxx::FileAccess TrackDAO::relocateCachedTrack(TrackId trackId) {

@@ -22,6 +22,7 @@ class allshader::WaveformRendererSlipMode final : public allshader::WaveformRend
             WaveformWidgetRenderer* waveformWidget);
 
     void setup(const QDomNode& node, const SkinContext& context) override;
+    void appendDrawState(WaveformDrawState* pState) const override;
 
     bool init() override;
 

@@ -2,6 +2,7 @@
 
 #include "moc_waveformrendermarkbase.cpp"
 #include "track/track.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 
 WaveformRenderMarkBase::WaveformRenderMarkBase(
@@ -37,6 +38,17 @@ void WaveformRenderMarkBase::onResize() {
     m_marks.setBreadth(m_waveformRenderer->getBreadth());
     if (m_updateImagesImmediately) {
         updateMarkImages();
+    }
+}
+
+void WaveformRenderMarkBase::appendDrawState(WaveformDrawState* pState) const {
+    for (const auto& pMark : m_marks) {
+        // The priority is unique in a WaveformMarkSet.
+        pState->append(pMark->getPriority());
+        pState->append(pMark->getSamplePosition());
+        pState->append(pMark->getSampleEndPosition());
+        // Covers text, color, breadth and level
+        pState->append(pMark->getImageRevision());
     }
 }
 

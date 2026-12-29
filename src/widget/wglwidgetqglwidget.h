@@ -14,6 +14,12 @@ class WGLWidget : public QGLWidget {
     bool shouldRender() const;
     void makeCurrentIfNeeded();
 
+    /// There is no notification when the content is lost, because updates are
+    /// disabled. So it must always be drawn again.
+    bool takeContentInvalidated() {
+        return true;
+    }
+
   protected:
     QPaintDevice* paintDevice() {
         return this;

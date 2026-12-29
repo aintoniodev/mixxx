@@ -70,6 +70,8 @@ bool OpenGLWindow::event(QEvent* pEv) {
     bool result = QOpenGLWindow::event(pEv);
 
     if (m_pWidget) {
+        m_pWidget->setContentInvalidated();
+
         // Tooltip don't work by forwarding the events. This mimics the
         // tooltip behavior.
         if (t == QEvent::MouseMove) {

@@ -3,10 +3,12 @@
 #include <QWidget>
 
 #include "waveform/renderers/waveformwidgetrenderer.h"
+#include "widget/wglwidget.h"
 
 WaveformWidgetAbstract::WaveformWidgetAbstract(const QString& group)
         : WaveformWidgetRenderer(group),
-          m_initSuccess(false) {
+          m_initSuccess(false),
+          m_swapNeeded(false) {
     m_widget = nullptr;
 }
 
@@ -27,6 +29,14 @@ void WaveformWidgetAbstract::release() {
 
 void WaveformWidgetAbstract::preRender(VSyncThread* vsyncThread) {
     WaveformWidgetRenderer::onPreRender(vsyncThread);
+}
+
+bool WaveformWidgetAbstract::needsRender() {
+    WGLWidget* pGLWidget = getGLWidget();
+    if (pGLWidget && pGLWidget->takeContentInvalidated()) {
+        invalidateDrawState();
+    }
+    return updateDrawState();
 }
 
 mixxx::Duration WaveformWidgetAbstract::render() {

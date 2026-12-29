@@ -17,6 +17,11 @@
 #include "waveform/visualplayposition.h"
 #include "wimagestore.h"
 
+namespace {
+// Draw a new picture twice, in case triple buffering is used.
+constexpr int kRendersPerChange = 2;
+} // namespace
+
 // The SampleBuffers format enables antialiasing.
 WSpinnyBase::WSpinnyBase(
         QWidget* pParent,
@@ -59,6 +64,13 @@ WSpinnyBase::WSpinnyBase(
           m_dRotationsPerSecond(MIXXX_VINYL_SPEED_33_NUM / 60),
           m_bClampFailedWarning(false),
           m_bGhostPlayback(false),
+          m_iPendingRenders(kRendersPerChange),
+          m_bSwapNeeded(false),
+          m_fLastAngle(0.0f),
+          m_fLastGhostAngle(0.0f),
+          m_bLastGhostPlayback(false),
+          m_bLastShowCover(false),
+          m_bLastDrawVinylQuality(false),
           m_pPlayer(pPlayer),
           m_pCoverMenu(new WCoverArtMenu(this)),
           m_pDlgCoverArt(new DlgCoverArtFullSize(this, pPlayer, m_pCoverMenu)) {
@@ -127,6 +139,7 @@ void WSpinnyBase::onVinylSignalQualityUpdate(const VinylSignalQualityReport& rep
     qual_color.setHsv(static_cast<int>(120.0 * signalQuality), 255, 255);
 
     updateVinylSignalQualityImage(qual_color, report.scope);
+    m_iPendingRenders = kRendersPerChange;
     m_bDrawVinylSignalQuality = true;
 #else
     Q_UNUSED(report);
@@ -237,6 +250,7 @@ void WSpinnyBase::setup(const QDomNode& node,
 void WSpinnyBase::setLoadedCover(const QPixmap& pixmap) {
     m_loadedCover = pixmap;
     m_loadedCoverScaled = scaleToSize(pixmap);
+    m_iPendingRenders = kRendersPerChange;
 }
 
 void WSpinnyBase::slotLoadTrack(TrackPointer pTrack) {
@@ -316,6 +330,9 @@ void WSpinnyBase::paintEvent(QPaintEvent* e) {
 
 void WSpinnyBase::render(VSyncThread* vSyncThread) {
     if (!shouldRender()) {
+        // The content may be lost while it is not visible
+        m_iPendingRenders = kRendersPerChange;
+        m_bSwapNeeded = false;
         return;
     }
 
@@ -336,16 +353,39 @@ void WSpinnyBase::render(VSyncThread* vSyncThread) {
         m_dGhostAngleLastPlaypos = m_dGhostAngleCurrentPlaypos;
     }
 
+    const bool drawVinylQuality = shouldDrawVinylQuality();
+    if (takeContentInvalidated() ||
+            m_fAngle != m_fLastAngle ||
+            m_fGhostAngle != m_fLastGhostAngle ||
+            m_bGhostPlayback != m_bLastGhostPlayback ||
+            m_bShowCover != m_bLastShowCover ||
+            drawVinylQuality != m_bLastDrawVinylQuality) {
+        m_iPendingRenders = kRendersPerChange;
+    }
+
+    if (m_iPendingRenders == 0) {
+        return;
+    }
+
     draw();
+
+    m_fLastAngle = m_fAngle;
+    m_fLastGhostAngle = m_fGhostAngle;
+    m_bLastGhostPlayback = m_bGhostPlayback;
+    m_bLastShowCover = m_bShowCover;
+    m_bLastDrawVinylQuality = drawVinylQuality;
+    m_iPendingRenders--;
+    m_bSwapNeeded = true;
 }
 
 void WSpinnyBase::swap() {
-    if (!shouldRender()) {
+    if (!m_bSwapNeeded || !shouldRender()) {
         return;
     }
     makeCurrentIfNeeded();
     swapBuffers();
     doneCurrent();
+    m_bSwapNeeded = false;
 }
 
 QImage WSpinnyBase::scaleToSize(const QImage& image) const {
@@ -378,6 +418,7 @@ void WSpinnyBase::resizeEvent(QResizeEvent* event) {
     m_loadedCoverScaled = scaleToSize(m_loadedCover);
     m_fgImageScaled = scaleToSize(m_pFgImage);
     m_ghostImageScaled = scaleToSize(m_pGhostImage);
+    m_iPendingRenders = kRendersPerChange;
 
     WGLWidget::resizeEvent(event);
 }

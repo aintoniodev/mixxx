@@ -28,6 +28,9 @@ class allshader::WaveformRendererPreroll : public allshader::WaveformRenderer {
     ~WaveformRendererPreroll() override;
 
     void setup(const QDomNode& node, const SkinContext& context) override;
+    void appendDrawState(WaveformDrawState* /*pState*/) const override {
+        // Everything is covered by WaveformWidgetRenderer.
+    }
     void paintGL() override;
     void initializeGL() override;
 

@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "control/controlproxy.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 #include "waveform/waveformwidgetfactory.h"
 #include "widget/wskincolor.h"
@@ -59,6 +60,15 @@ void WaveformRendererSlipMode::setup(const QDomNode& node, const SkinContext& co
             node, "SlipBorderBottomOutlineSize", m_slipBorderBottomOutlineSize);
     if (slipBorderBottomOutlineSize >= 0) {
         m_slipBorderBottomOutlineSize = slipBorderBottomOutlineSize;
+    }
+}
+
+void WaveformRendererSlipMode::appendDrawState(WaveformDrawState* pState) const {
+    const bool slipMode = m_pSlipMode->toBool();
+    pState->append(slipMode);
+    if (slipMode && m_waveformRenderer->isSlipActive()) {
+        // blinking
+        pState->setAlwaysRedraw();
     }
 }
 

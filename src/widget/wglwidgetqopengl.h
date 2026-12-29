@@ -5,6 +5,7 @@
 #endif
 
 #include <QWidget>
+#include <utility>
 
 ////////////////////////////////
 // QOpenGLWindow based WGLWidget
@@ -29,6 +30,17 @@ class WGLWidget : public QWidget {
 
     void swapBuffers();
 
+    /// To be called for all events of the OpenGLWindow. Any of them, like expose
+    /// or resize, may leave the window with another content than the last frame.
+    void setContentInvalidated() {
+        m_contentInvalidated = true;
+    }
+    /// Returns true if the widget must be drawn again, even if the picture has
+    /// not changed, and resets that.
+    bool takeContentInvalidated() {
+        return std::exchange(m_contentInvalidated, false);
+    }
+
     // called (indirectly) by WaveformWidgetFactory
     virtual void paintGL();
     // called by OpenGLWindow
@@ -50,4 +62,5 @@ class WGLWidget : public QWidget {
     OpenGLWindow* m_pOpenGLWindow;
     QWidget* m_pContainerWidget;
     TrackDropTarget* m_pTrackDropTarget;
+    bool m_contentInvalidated;
 };

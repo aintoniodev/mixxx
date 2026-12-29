@@ -176,6 +176,10 @@ void WVuMeterBase::showEvent(QShowEvent* e) {
     m_iPendingRenders = 2;
 }
 
+bool WVuMeterBase::isPictureChanged() const {
+    return m_dParameter != m_dLastParameter || m_dPeakParameter != m_dLastPeakParameter;
+}
+
 void WVuMeterBase::render(VSyncThread* vSyncThread) {
     if (!shouldRender()) {
         return;
@@ -185,7 +189,11 @@ void WVuMeterBase::render(VSyncThread* vSyncThread) {
 
     updateState(vSyncThread->sinceLastSwap());
 
-    if (m_dParameter != m_dLastParameter || m_dPeakParameter != m_dLastPeakParameter) {
+    bool changed = isPictureChanged();
+#ifdef MIXXX_USE_QOPENGL
+    changed |= takeContentInvalidated();
+#endif
+    if (changed) {
         m_iPendingRenders = 2;
     }
 

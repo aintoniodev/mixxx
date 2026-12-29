@@ -1,7 +1,12 @@
 #pragma once
 
+#include <QWeakPointer>
+#include <memory>
+
+#include "track/beats.h"
 #include "track/track_decl.h"
 #include "util/class.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/renderers/waveformmark.h"
 #include "waveform/renderers/waveformrendererabstract.h"
 #include "waveform/renderers/waveformsignalcolors.h"
@@ -37,6 +42,13 @@ class WaveformWidgetRenderer {
     void setup(const QDomNode& node, const SkinContext& context);
     void onPreRender(VSyncThread* vsyncThread);
     void draw(QPainter* painter, QPaintEvent* event);
+
+    /// Must be called after onPreRender(). Returns false if drawing now would
+    /// give the picture that is already on screen. If it returns true the
+    /// caller must draw.
+    bool updateDrawState();
+    /// Makes the next calls to updateDrawState() return true.
+    void invalidateDrawState();
 
     const QString& getGroup() const {
         return m_group;
@@ -248,6 +260,17 @@ private:
             QPointF p2,
             QPointF p3);
     void drawPassthroughLabel(QPainter* painter);
+
+    // The state of the picture that is on screen
+    WaveformDrawState m_commonDrawState;
+    WaveformDrawState m_renderersDrawState;
+    bool m_renderersDrawStateValid;
+    std::weak_ptr<const mixxx::Beats> m_pDrawnBeats;
+    QWeakPointer<const Waveform> m_pDrawnWaveform;
+    int m_pendingDraws;
+    // Members only to reuse their memory
+    WaveformDrawState m_newCommonDrawState;
+    WaveformDrawState m_newRenderersDrawState;
 
     bool m_passthroughEnabled;
     double m_pos[2];

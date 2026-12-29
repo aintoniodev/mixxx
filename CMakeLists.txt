@@ -2299,6 +2299,7 @@ if(BUILD_TESTING)
     src/test/trackreftest.cpp
     src/test/trackupdate_test.cpp
     src/test/uuid_test.cpp
+    src/test/waveformredrawtest.cpp
     src/test/wbatterytest.cpp
     src/test/whotcuebutton_test.cpp
     src/test/wpushbutton_test.cpp

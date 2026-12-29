@@ -35,12 +35,16 @@ class WaveformWidgetAbstract : public WaveformWidgetRenderer {
     void release();
 
     virtual void preRender(VSyncThread* vsyncThread);
+    /// Returns false if the widget already shows what render() would draw.
+    bool needsRender();
     virtual mixxx::Duration render();
     virtual void resize(int width, int height);
 
   protected:
     QWidget* m_widget;
     bool m_initSuccess;
+    // Rendered, but the buffers are not swapped yet
+    bool m_swapNeeded;
 
     //this is the factory resposability to trigger QWidget casting after constructor
     virtual void castToQWidget() = 0;

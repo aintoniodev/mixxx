@@ -1,5 +1,7 @@
 #include "waveformrendererabstract.h"
 
+#include "waveform/renderers/waveformdrawstate.h"
+
 WaveformRendererAbstract::WaveformRendererAbstract(WaveformWidgetRenderer* waveformWidgetRenderer)
         : m_waveformRenderer(waveformWidgetRenderer),
           m_dirty(true),
@@ -7,4 +9,8 @@ WaveformRendererAbstract::WaveformRendererAbstract(WaveformWidgetRenderer* wavef
 }
 
 WaveformRendererAbstract::~WaveformRendererAbstract() {
+}
+
+void WaveformRendererAbstract::appendDrawState(WaveformDrawState* pState) const {
+    pState->setAlwaysRedraw();
 }

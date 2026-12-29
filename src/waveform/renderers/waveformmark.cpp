@@ -102,6 +102,7 @@ WaveformMark::WaveformMark(const QString& group,
         : m_linePosition{},
           m_breadth{},
           m_level{},
+          m_imageRevision{},
           m_iPriority(priority),
           m_iHotCue(hotCue),
           m_showUntilNext{} {

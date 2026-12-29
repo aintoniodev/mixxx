@@ -8,7 +8,8 @@ WGLWidget::WGLWidget(QWidget* pParent)
         : QWidget(pParent),
           m_pOpenGLWindow(nullptr),
           m_pContainerWidget(nullptr),
-          m_pTrackDropTarget(nullptr) {
+          m_pTrackDropTarget(nullptr),
+          m_contentInvalidated(true) {
     // When the widget is resized or moved, the QOpenGLWindow visibly resizes
     // or moves before the widgets do. This can be solved by calling
     //   setAttribute(Qt::WA_PaintOnScreen);

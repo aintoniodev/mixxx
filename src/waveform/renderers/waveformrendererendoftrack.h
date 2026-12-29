@@ -20,6 +20,7 @@ class WaveformRendererEndOfTrack : public WaveformRendererAbstract {
     virtual void setup(const QDomNode& node, const SkinContext& context);
     virtual void onResize();
     virtual void draw(QPainter* painter, QPaintEvent* event);
+    void appendDrawState(WaveformDrawState* pState) const override;
 
   private:
     void generateBackRects();

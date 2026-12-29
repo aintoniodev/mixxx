@@ -43,6 +43,10 @@ class WVuMeterBase : public WGLWidget, public WBaseWidget {
     void renderQPainter();
 
   protected:
+    /// Returns true if the current parameters may give another picture than
+    /// the last parameters.
+    virtual bool isPictureChanged() const;
+
     // To make sure we render at least N times even when we have no signal,
     // for example after showEvent()
     int m_iPendingRenders;

@@ -11,6 +11,11 @@ class GLVSyncTestRenderer : public GLWaveformRendererSignal {
 
     virtual void onSetup(const QDomNode &node);
     virtual void draw(QPainter* painter, QPaintEvent* event);
+    void appendDrawState(WaveformDrawState* pState) const override {
+        // Shows something else with every frame
+        WaveformRendererAbstract::appendDrawState(pState);
+    }
+
 private:
     int m_drawcount;
 };

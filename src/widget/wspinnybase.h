@@ -148,6 +148,17 @@ class WSpinnyBase : public WGLWidget,
     bool m_bClampFailedWarning;
     bool m_bGhostPlayback;
 
+    // How often the widget still needs to be drawn, even if nothing changes
+    int m_iPendingRenders;
+    // To indicate that we rendered so we need to swap
+    bool m_bSwapNeeded;
+    // The values at the time of the last draw()
+    float m_fLastAngle;
+    float m_fLastGhostAngle;
+    bool m_bLastGhostPlayback;
+    bool m_bLastShowCover;
+    bool m_bLastDrawVinylQuality;
+
     BaseTrackPlayer* m_pPlayer;
     WCoverArtMenu* m_pCoverMenu;
     DlgCoverArtFullSize* m_pDlgCoverArt;

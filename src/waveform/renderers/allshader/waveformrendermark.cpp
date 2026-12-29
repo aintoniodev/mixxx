@@ -8,6 +8,7 @@
 #include "waveform/renderers/allshader/matrixforwidgetgeometry.h"
 #include "waveform/renderers/allshader/rgbadata.h"
 #include "waveform/renderers/allshader/vertexdata.h"
+#include "waveform/renderers/waveformdrawstate.h"
 #include "waveform/renderers/waveformwidgetrenderer.h"
 #include "waveform/waveformwidgetfactory.h"
 
@@ -72,6 +73,22 @@ bool allshader::WaveformRenderMark::init() {
     m_pTimeRemainingControl = std::make_unique<ControlProxy>(
             m_waveformRenderer->getGroup(), "time_remaining");
     return true;
+}
+
+void allshader::WaveformRenderMark::appendDrawState(WaveformDrawState* pState) const {
+    WaveformRenderMarkBase::appendDrawState(pState);
+
+    const auto* pFactory = WaveformWidgetFactory::instance();
+    const bool showBeats = pFactory->getUntilMarkShowBeats();
+    const bool showTime = pFactory->getUntilMarkShowTime();
+    pState->append(showBeats);
+    pState->append(showTime);
+    if (showBeats || showTime) {
+        pState->append(m_pTimeRemainingControl->get());
+        pState->append(static_cast<int>(pFactory->getUntilMarkAlign()));
+        pState->append(pFactory->getUntilMarkTextPointSize());
+        pState->append(pFactory->getUntilMarkTextHeightLimit());
+    }
 }
 
 void allshader::WaveformRenderMark::initializeGL() {

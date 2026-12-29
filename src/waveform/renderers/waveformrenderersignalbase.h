@@ -18,6 +18,8 @@ public:
     virtual bool onInit() {return true;}
     virtual void onSetup(const QDomNode &node) = 0;
 
+    void appendDrawState(WaveformDrawState* pState) const override;
+
   protected:
     void deleteControls();
 
@@ -25,7 +27,7 @@ public:
             bool applyCompensation,
             float* pLowGain,
             float* pMidGain,
-            float* highGain);
+            float* highGain) const;
 
     static std::span<float, 256> unscaleTable();
     inline float unscale(unsigned char value) {

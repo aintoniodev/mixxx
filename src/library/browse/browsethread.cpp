@@ -1,6 +1,7 @@
 #include "library/browse/browsethread.h"
 
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QStringList>
 #include <QtDebug>
 
@@ -11,7 +12,11 @@
 #include "util/trace.h"
 
 namespace {
-constexpr int kRowBatchSize = 10;
+// The first rows are sent to the GUI as soon as this many files have been read
+constexpr int kFirstRowBatchSize = 10;
+// Minimum time between two batches of rows. Every batch makes the GUI thread
+// repaint the whole table, which is far more expensive than inserting the rows.
+constexpr qint64 kRowBatchIntervalMillis = 200;
 } // namespace
 
 QWeakPointer<BrowseThread> BrowseThread::m_weakInstanceRef;
@@ -137,11 +142,12 @@ void BrowseThread::populateModel() {
     emit clearModel(thisModelObserver);
 
     QList<QList<QStandardItem*>> rows;
-    rows.reserve(kRowBatchSize);
     QList<QStandardItem*> row_data;
     row_data.reserve(NUM_COLUMNS);
 
-    int row = 0;
+    bool firstBatch = true;
+    QElapsedTimer batchTimer;
+    batchTimer.start();
     // Iterate over the files
     while (!m_bStopThread && fileIt.hasNext()) {
         // If a user quickly jumps through the folders
@@ -152,6 +158,10 @@ void BrowseThread::populateModel() {
 
         if (thisPath.info() != newPath.info()) {
             qDebug() << "Abort populateModel()";
+            // These rows have not been handed over to the model
+            for (const auto& row : std::as_const(rows)) {
+                qDeleteAll(row);
+            }
             populateModel();
             return;
         }
@@ -307,18 +317,18 @@ void BrowseThread::populateModel() {
 
         rows.append(row_data);
         row_data.clear();
-        ++row;
-        // If 10 tracks have been analyzed, send it to GUI
-        // Will limit GUI freezing
-        if (row % kRowBatchSize == 0) {
-            // this is a blocking operation
+        // Limit how often rows are sent instead of how fast files are read.
+        // This prevents GUI freezes without slowing down the population.
+        if (batchTimer.elapsed() >= kRowBatchIntervalMillis ||
+                (firstBatch && rows.size() >= kFirstRowBatchSize)) {
+            // The rows are queued, this does not wait for the GUI thread
             emit rowsAppended(rows, thisModelObserver);
             qDebug() << "Append" << rows.count() << "tracks from "
                      << thisPath.info().locationPath();
             rows.clear();
+            firstBatch = false;
+            batchTimer.start();
         }
-        // Sleep additionally for 20ms which prevents us from GUI freezes
-        msleep(20);
     }
     emit rowsAppended(rows, thisModelObserver);
     qDebug() << "Append last" << rows.count() << "tracks from" << thisPath.info().locationPath();

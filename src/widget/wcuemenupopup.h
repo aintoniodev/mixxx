@@ -44,7 +44,8 @@ class WCueMenuPopup : public QWidget {
 
     void popup(const QPoint& p) {
         auto parentWidget = qobject_cast<QWidget*>(parent());
-        QPoint topLeft = mixxx::widgethelper::mapPopupToScreen(*parentWidget, p, size());
+        // size() is not valid before the popup has been shown for the first time
+        QPoint topLeft = mixxx::widgethelper::mapPopupToScreen(*parentWidget, p, sizeHint());
         move(topLeft);
         show();
     }

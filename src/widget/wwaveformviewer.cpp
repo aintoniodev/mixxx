@@ -22,7 +22,6 @@ WWaveformViewer::WWaveformViewer(
           m_zoomZoneWidth(20),
           m_bScratching(false),
           m_bBending(false),
-          m_pCueMenuPopup(make_parented<WCueMenuPopup>(pConfig, this)),
           m_waveformWidget(nullptr) {
     setMouseTracking(true);
     setAcceptDrops(true);
@@ -102,11 +101,12 @@ void WWaveformViewer::mousePressEvent(QMouseEvent* event) {
         if (!isPlaying() && m_pHoveredMark) {
             auto cueAtClickPos = getCuePointerFromCueMark(m_pHoveredMark);
             if (cueAtClickPos) {
-                m_pCueMenuPopup->setTrackCueGroup(currentTrack, cueAtClickPos, m_group);
+                WCueMenuPopup* pCueMenuPopup = getOrCreateCueMenuPopup();
+                pCueMenuPopup->setTrackCueGroup(currentTrack, cueAtClickPos, m_group);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-                m_pCueMenuPopup->popup(event->globalPosition().toPoint());
+                pCueMenuPopup->popup(event->globalPosition().toPoint());
 #else
-                m_pCueMenuPopup->popup(event->globalPos());
+                pCueMenuPopup->popup(event->globalPos());
 #endif
             }
         } else {
@@ -122,7 +122,7 @@ void WWaveformViewer::mousePressEvent(QMouseEvent* event) {
     }
 
     // Set the cursor to a hand while the mouse is down (when cue menu is not open).
-    if (!m_pCueMenuPopup->isVisible()) {
+    if (!m_pCueMenuPopup || !m_pCueMenuPopup->isVisible()) {
         setCursor(Qt::ClosedHandCursor);
     }
 }
@@ -319,6 +319,13 @@ void WWaveformViewer::setWaveformWidget(WaveformWidgetAbstract* waveformWidget) 
         // Make sure the label is shown after the waveform type was changed
         emit passthroughChanged(m_pPassthroughEnabled->toBool());
     }
+}
+
+WCueMenuPopup* WWaveformViewer::getOrCreateCueMenuPopup() {
+    if (!m_pCueMenuPopup) {
+        m_pCueMenuPopup = make_parented<WCueMenuPopup>(m_pConfig, this);
+    }
+    return m_pCueMenuPopup.get();
 }
 
 CuePointer WWaveformViewer::getCuePointerFromCueMark(WaveformMarkPointer pMark) const {

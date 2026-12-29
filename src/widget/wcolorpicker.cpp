@@ -37,12 +37,17 @@ inline int idealColumnCount(int numItems) {
     return numColumns;
 }
 
-WColorPicker::WColorPicker(Options options, const ColorPalette& palette, QWidget* parent)
+WColorPicker::WColorPicker(Options options,
+        const ColorPalette& palette,
+        QWidget* parent,
+        const QString& objectName)
         : QWidget(parent),
           m_options(options),
           m_palette(palette),
           m_pNoColorButton(nullptr),
           m_pCustomColorButton(nullptr) {
+    setObjectName(objectName);
+
     QGridLayout* pLayout = new QGridLayout();
     pLayout->setContentsMargins(0, 0, 0, 0);
 

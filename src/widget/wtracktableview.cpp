@@ -3,6 +3,7 @@
 #include <QDrag>
 #include <QModelIndex>
 #include <QScrollBar>
+#include <QSet>
 #include <QShortcut>
 #include <QUrl>
 
@@ -37,6 +38,54 @@ const ConfigKey kVScrollBarPosConfigKey{
         // unit of compilation and cannot be reused here!
         QStringLiteral("[Library]"),
         QStringLiteral("VScrollBarPos")};
+
+/// Adds the given rows to the selection. The result is the same as selecting
+/// them one by one in the given order. But that takes quadratic time because
+/// QItemSelectionModel merges each select() call into all existing ranges.
+void addRowsToSelection(QItemSelectionModel* pSelectionModel, QList<int> rows) {
+    if (rows.isEmpty()) {
+        return;
+    }
+    const QAbstractItemModel* pModel = pSelectionModel->model();
+    constexpr auto kCommand = QItemSelectionModel::Select | QItemSelectionModel::Rows;
+
+    // The last row needs its own select() call because Qt replaces the rows of
+    // the most recent call when the user extends the selection with Shift.
+    const int lastRow = rows.takeLast();
+    if (!rows.isEmpty()) {
+        // Don't sort the rows, their order is also the order of selectedRows().
+        // Of rows that occur more than once the last one counts, hence start
+        // at the end. If the last row occurs here as well it needs its own range,
+        // otherwise selecting it again splits a range and moves the pieces.
+        QItemSelection selection;
+        QSet<int> addedRows;
+        QModelIndex top;
+        QModelIndex bottom;
+        for (auto it = rows.crbegin(); it != rows.crend(); ++it) {
+            const QModelIndex index = pModel->index(*it, 0);
+            if (!index.isValid() || addedRows.contains(*it)) {
+                continue;
+            }
+            addedRows.insert(*it);
+            if (top.isValid() && *it == top.row() - 1 &&
+                    *it != lastRow && top.row() != lastRow) {
+                top = index;
+                continue;
+            }
+            if (top.isValid()) {
+                selection.append(QItemSelectionRange(top, bottom));
+            }
+            top = index;
+            bottom = index;
+        }
+        if (top.isValid()) {
+            selection.append(QItemSelectionRange(top, bottom));
+        }
+        std::reverse(selection.begin(), selection.end());
+        pSelectionModel->select(selection, kCommand);
+    }
+    pSelectionModel->select(pModel->index(lastRow, 0), kCommand);
+}
 
 } // anonymous namespace
 
@@ -1489,14 +1538,14 @@ void WTrackTableView::setSelectedTracks(const QList<TrackId>& trackIds) {
         return;
     }
 
+    QList<int> rows;
     for (const auto& trackId : trackIds) {
-        const auto gts = pTrackModel->getTrackRows(trackId);
-
-        for (int trackRow : gts) {
-            pSelectionModel->select(model()->index(trackRow, 0),
-                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        const auto trackRows = pTrackModel->getTrackRows(trackId);
+        for (int trackRow : trackRows) {
+            rows.append(trackRow);
         }
     }
+    addRowsToSelection(pSelectionModel, std::move(rows));
 }
 
 bool WTrackTableView::setCurrentTrackId(const TrackId& trackId, int column, bool scrollToTrack) {
@@ -1699,10 +1748,7 @@ void WTrackTableView::selectTracksByPosition(const QList<int>& positions, int pr
     }
 
     // Restore previous selection (doesn't affect focused cell).
-    for (int row : rows) {
-        pSelectionModel->select(model()->index(row, prevColumn),
-                QItemSelectionModel::Select | QItemSelectionModel::Rows);
-    }
+    addRowsToSelection(pSelectionModel, std::move(rows));
 }
 
 // Don't use this on playlists since they may contain a TrackId multiple times.
@@ -1745,12 +1791,7 @@ void WTrackTableView::selectTracksById(const QList<TrackId>& trackIds, int prevC
     }
 
     // Restore previous selection (doesn't affect focused cell).
-    QMapIterator<int, int> i(selectedRows);
-    while (i.hasNext()) {
-        i.next();
-        QModelIndex tl = pItemModel->index(i.key(), 0);
-        pSelectionModel->select(tl, QItemSelectionModel::Rows | QItemSelectionModel::Select);
-    }
+    addRowsToSelection(pSelectionModel, selectedRows.keys());
 }
 
 void WTrackTableView::applySortingIfVisible() {

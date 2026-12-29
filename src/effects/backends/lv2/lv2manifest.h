@@ -16,6 +16,11 @@ class LV2Manifest : public EffectManifest {
         HAS_REQUIRED_FEATURES
     };
 
+    /// Unsupported plugins are remembered between sessions. Increase this
+    /// whenever Mixxx starts to support plugins that had another status than
+    /// AVAILABLE before, for instance because they require a feature.
+    static constexpr int kRequirementsVersion = 1;
+
     LV2Manifest(LilvWorld* world, const LilvPlugin* plug, QHash<QString, LilvNode*>& properties);
 
     QList<int> getAudioPortIndices();

@@ -232,7 +232,10 @@ class GlobalTrackCache : public QObject {
 
     TrackPointer lookupById(
             const TrackId& trackId);
-    TrackPointer lookupByCanonicalLocation(
+    /// Returns the cache entry without obtaining a strong reference to the
+    /// track. Dropping the last strong reference while the cache is locked
+    /// would cause a deadlock, see EvictAndSaveFunctor.
+    GlobalTrackCacheEntryPointer findByCanonicalLocation(
             const QString& canonicalLocation);
 
     /// Lookup the track either first by id or afterwards by canonical location.

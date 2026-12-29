@@ -1,5 +1,6 @@
 #include "track/globaltrackcache.h"
 
+#include <QTemporaryDir>
 #include <QThread>
 #include <QtDebug>
 #include <atomic>
@@ -303,3 +304,62 @@ TEST_F(GlobalTrackCacheTest, discardIncompleteTrackWhileOtherThreadIsWaiting) {
     MIXXX_ASSERT_NO_DEADLOCK(discardWhileWaiting);
     discardWhileWaiting();
 }
+
+#ifndef Q_OS_WIN
+// Requires symbolic links
+TEST_F(GlobalTrackCacheTest, conflictWithReleasedTrack) {
+    ASSERT_TRUE(GlobalTrackCacheLocker().isEmpty());
+
+    const QTemporaryDir tempDir;
+    ASSERT_TRUE(tempDir.isValid());
+    const QString location = getTestDir().filePath(kTestFile);
+    const QString aliasLocation = tempDir.filePath(QStringLiteral("alias.flac"));
+    ASSERT_TRUE(QFile::link(location, aliasLocation));
+
+    // Leaves a track in the cache that has been released by another thread,
+    // but that has not been evicted by the main thread yet.
+    const auto releaseTrackInOtherThread = [&location] {
+        TrackPointer pTrack;
+        {
+            auto resolver = GlobalTrackCacheResolver(
+                    mixxx::FileAccess(mixxx::FileInfo(location)));
+            pTrack = resolver.getTrack();
+            resolver.initTrackIdAndUnlockCache(TrackId(QVariant(1)));
+        }
+        std::thread([pTrack = std::move(pTrack)]() mutable {
+            pTrack.reset();
+        }).join();
+        EXPECT_FALSE(GlobalTrackCacheLocker().isEmpty());
+    };
+
+    const auto lookup = [&] {
+        releaseTrackInOtherThread();
+        EXPECT_EQ(nullptr,
+                GlobalTrackCacheLocker().lookupTrackByRef(
+                        TrackRef::fromFilePath(aliasLocation)));
+        QCoreApplication::processEvents();
+    };
+    MIXXX_ASSERT_NO_DEADLOCK(lookup);
+    lookup();
+    EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+
+    for (const bool temporary : {false, true}) {
+        const auto resolve = [&] {
+            releaseTrackInOtherThread();
+            {
+                const auto resolver = GlobalTrackCacheResolver(
+                        mixxx::FileAccess(mixxx::FileInfo(aliasLocation)),
+                        temporary);
+                EXPECT_EQ(GlobalTrackCacheLookupResult::ConflictCanonicalLocation,
+                        resolver.getLookupResult());
+                EXPECT_EQ(nullptr, resolver.getTrack());
+                EXPECT_EQ(location, resolver.getTrackRef().getLocation());
+            }
+            QCoreApplication::processEvents();
+        };
+        MIXXX_ASSERT_NO_DEADLOCK(resolve);
+        resolve();
+        EXPECT_TRUE(GlobalTrackCacheLocker().isEmpty());
+    }
+}
+#endif

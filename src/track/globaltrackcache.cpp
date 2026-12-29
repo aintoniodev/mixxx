@@ -477,12 +477,12 @@ TrackPointer GlobalTrackCache::lookupByRef(
         }
     }
     if (trackRef.hasCanonicalLocation()) {
-        TrackPointer trackPtr = lookupByCanonicalLocation(trackRef.getCanonicalLocation());
-        if (trackPtr) {
+        const auto cacheEntryPtr = findByCanonicalLocation(trackRef.getCanonicalLocation());
+        if (cacheEntryPtr) {
             // Multiple tracks may reference the same physical file on disk
-            const auto cachedTrackRef = createTrackRef(*trackPtr);
+            const auto cachedTrackRef = createTrackRef(*cacheEntryPtr->getPlainPtr());
             if (trackRef.getLocation() == cachedTrackRef.getLocation()) {
-                return trackPtr;
+                return revive(cacheEntryPtr);
             }
             kLogger.warning()
                     << "Found a different track for the same canonical location:"
@@ -495,7 +495,7 @@ TrackPointer GlobalTrackCache::lookupByRef(
     return {};
 }
 
-TrackPointer GlobalTrackCache::lookupByCanonicalLocation(
+GlobalTrackCacheEntryPointer GlobalTrackCache::findByCanonicalLocation(
         const QString& canonicalLocation) {
     while (m_incompleteTrack &&
             m_incompleteTrack->getFileInfo().canonicalLocationPath() == canonicalLocation) {
@@ -505,28 +505,25 @@ TrackPointer GlobalTrackCache::lookupByCanonicalLocation(
         m_isTrackCompleted.wait(&m_mutex);
     }
 
-    TrackPointer trackPtr;
     const auto trackByCanonicalLocation(
             m_tracksByCanonicalLocation.find(canonicalLocation));
-    if (m_tracksByCanonicalLocation.end() != trackByCanonicalLocation) {
-        // Cache hit
-        if (traceLogEnabled()) {
-            kLogger.trace()
-                    << "Cache hit for"
-                    << canonicalLocation
-                    << trackByCanonicalLocation->second->getPlainPtr();
-        }
-        trackPtr = revive(trackByCanonicalLocation->second);
-        DEBUG_ASSERT(trackPtr);
-    } else {
+    if (m_tracksByCanonicalLocation.end() == trackByCanonicalLocation) {
         // Cache miss
         if (traceLogEnabled()) {
             kLogger.trace()
                     << "Cache miss for"
                     << canonicalLocation;
         }
+        return {};
     }
-    return trackPtr;
+    // Cache hit
+    if (traceLogEnabled()) {
+        kLogger.trace()
+                << "Cache hit for"
+                << canonicalLocation
+                << trackByCanonicalLocation->second->getPlainPtr();
+    }
+    return trackByCanonicalLocation->second;
 }
 
 QSet<TrackId> GlobalTrackCache::getCachedTrackIds() const {
@@ -608,14 +605,15 @@ void GlobalTrackCache::resolve(
                     << "Resolving track by canonical location"
                     << trackRef.getCanonicalLocation();
         }
-        auto strongPtr = lookupByCanonicalLocation(
+        const auto cacheEntryPtr = findByCanonicalLocation(
                 trackRef.getCanonicalLocation());
-        if (strongPtr) {
+        if (cacheEntryPtr) {
             // Cache hit
 
             // Multiple tracks may reference the same physical file on disk
-            auto cachedTrackRef = createTrackRef(*strongPtr);
+            auto cachedTrackRef = createTrackRef(*cacheEntryPtr->getPlainPtr());
             if (trackRef.getLocation() == cachedTrackRef.getLocation()) {
+                auto strongPtr = revive(cacheEntryPtr);
                 if (debugLogEnabled()) {
                     kLogger.debug()
                             << "Cache hit - found track by canonical location"
@@ -722,14 +720,12 @@ void GlobalTrackCache::resolveTemporary(
         mixxx::FileAccess /*in*/ fileAccess) {
     DEBUG_ASSERT(pCacheResolver);
 
-    TrackPointer pTrack;
-
     auto trackRef = TrackRef::fromFileInfo(fileAccess.info());
     if (trackRef.hasCanonicalLocation()) {
-        pTrack = lookupByCanonicalLocation(trackRef.getCanonicalLocation());
-        if (pTrack) {
+        const auto cacheEntryPtr = findByCanonicalLocation(trackRef.getCanonicalLocation());
+        if (cacheEntryPtr) {
             // Multiple tracks may reference the same physical file on disk
-            auto cachedTrackRef = createTrackRef(*pTrack);
+            auto cachedTrackRef = createTrackRef(*cacheEntryPtr->getPlainPtr());
             if (trackRef.getLocation() != cachedTrackRef.getLocation()) {
                 kLogger.warning()
                         << "Found a different track for the same canonical location:"
@@ -742,14 +738,14 @@ void GlobalTrackCache::resolveTemporary(
             } else {
                 pCacheResolver->initLookupResult(
                         GlobalTrackCacheLookupResult::Hit,
-                        std::move(pTrack),
+                        revive(cacheEntryPtr),
                         std::move(cachedTrackRef));
             }
             return;
         }
     }
 
-    pTrack = Track::newTemporary(std::move(fileAccess));
+    TrackPointer pTrack = Track::newTemporary(std::move(fileAccess));
     // Check if someone else is currently busy loading track metadata
     // in the background, and wait until they are done.
     //

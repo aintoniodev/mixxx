@@ -701,6 +701,13 @@ bool Library::requestRelocateDir(const QString& oldDir, const QString& newDir) {
 }
 
 void Library::setFont(const QFont& font) {
+    if (font.isCopyOf(m_trackTableFont)) {
+        // The preferences pass the current font back each time they are opened
+        // or closed. Skip that because every track table evaluates the skin
+        // style sheet again when it receives a font. New tables get the current
+        // font in bindLibraryWidget().
+        return;
+    }
     QFontMetrics currMetrics(m_trackTableFont);
     QFontMetrics newMetrics(font);
     double currFontHeight = currMetrics.height();

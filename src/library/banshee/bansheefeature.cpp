@@ -149,7 +149,9 @@ void BansheeFeature::appendTrackIdsFromRightClickIndex(QList<TrackId>* trackIds,
                 if (index.isValid()) {
                     //qDebug() << pPlaylistModelToAdd->getTrackUrl(index);
                     TrackPointer track = pPlaylistModelToAdd->getTrack(index);
-                    trackIds->append(track->getId());
+                    if (track) {
+                        trackIds->append(track->getId());
+                    }
                 }
             }
             delete pPlaylistModelToAdd;

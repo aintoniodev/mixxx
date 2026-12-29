@@ -2,6 +2,7 @@
 
 #include <QString>
 
+#include "preferences/usersettings.h"
 #include "util/parented_ptr.h"
 #include "widget/wcuemenupopup.h"
 #include "widget/wpushbutton.h"
@@ -36,8 +37,12 @@ class WHotcueButton : public WPushButton {
   private:
     ConfigKey createConfigKey(const QString& name);
     void updateStyleSheet();
+    /// Creates the popup when it is requested for the first time. There are
+    /// many hotcue buttons, and most of them never show their popup.
+    WCueMenuPopup* getOrCreateCueMenuPopup();
 
     const QString m_group;
+    UserSettingsPointer m_pConfig;
     int m_hotcue;
     bool m_hoverCueColor;
     parented_ptr<ControlProxy> m_pCoColor;

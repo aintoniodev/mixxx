@@ -85,6 +85,8 @@ class WWaveformViewer : public WWidget, public TrackDropTarget {
 
     friend class WaveformWidgetFactory;
 
+    /// Creates the popup when it is requested for the first time.
+    WCueMenuPopup* getOrCreateCueMenuPopup();
     CuePointer getCuePointerFromCueMark(WaveformMarkPointer pMark) const;
     void highlightMark(WaveformMarkPointer pMark);
     void unhighlightMark(WaveformMarkPointer pMark);

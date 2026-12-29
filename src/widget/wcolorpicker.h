@@ -25,7 +25,12 @@ class WColorPicker : public QWidget {
     };
     Q_DECLARE_FLAGS(Options, Option);
 
-    explicit WColorPicker(Options options, const ColorPalette& palette, QWidget* parent = nullptr);
+    /// Style sheet rules that refer to the object name only apply to the color
+    /// buttons if the name is known before the buttons are created.
+    explicit WColorPicker(Options options,
+            const ColorPalette& palette,
+            QWidget* parent = nullptr,
+            const QString& objectName = QString());
 
     void resetSelectedColor();
     void setSelectedColor(const mixxx::RgbColor::optional_t& color);

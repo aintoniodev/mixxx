@@ -114,6 +114,12 @@ class WOverview : public WWidget, public TrackDropTarget {
 
     void updateCues(const QList<CuePointer> &loadedCues);
 
+    /// Creates the popup when it is requested for the first time.
+    WCueMenuPopup* getOrCreateCueMenuPopup();
+    bool isCueMenuPopupVisible() const {
+        return m_pCueMenuPopup && m_pCueMenuPopup->isVisible();
+    }
+
     inline int length() {
         return m_orientation == Qt::Horizontal ? width() : height();
     }

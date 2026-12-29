@@ -47,8 +47,8 @@ WCueMenuPopup::WCueMenuPopup(UserSettingsPointer pConfig, QWidget* parent)
     m_pColorPicker =
             std::make_unique<WColorPicker>(WColorPicker::Option::NoOptions,
                     m_colorPaletteSettings.getHotcueColorPalette(),
-                    this);
-    m_pColorPicker->setObjectName("CueColorPicker");
+                    this,
+                    QStringLiteral("CueColorPicker"));
     connect(m_pColorPicker.get(),
             &WColorPicker::colorPicked,
             this,

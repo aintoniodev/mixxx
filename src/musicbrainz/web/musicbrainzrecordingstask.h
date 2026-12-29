@@ -8,6 +8,7 @@
 
 #include "musicbrainz/musicbrainz.h"
 #include "network/webtask.h"
+#include "util/duration.h"
 #include "util/performancetimer.h"
 
 namespace mixxx {
@@ -16,6 +17,11 @@ class MusicBrainzRecordingsTask : public network::WebTask {
     Q_OBJECT
 
   public:
+    /// MusicBrainz allows only a single request per second on average
+    /// to avoid rate limiting.
+    /// See: <https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting>
+    static constexpr Duration kMinDurationBetweenRequests = Duration::fromMillis(1000);
+
     MusicBrainzRecordingsTask(
             QNetworkAccessManager* networkAccessManager,
             const QList<QUuid>& recordingIds,
@@ -23,6 +29,11 @@ class MusicBrainzRecordingsTask : public network::WebTask {
     ~MusicBrainzRecordingsTask() override = default;
 
   signals:
+    /// Releases from a single reply that have not been reported before.
+    /// Emitted while the task is still running. They remain valid if a
+    /// later request fails. succeeded() reports all of them again.
+    void releasesFetched(
+            const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
     void succeeded(
             const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
     void failed(

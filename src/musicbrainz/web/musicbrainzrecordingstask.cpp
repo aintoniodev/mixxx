@@ -23,11 +23,6 @@ const QString kRequestPath = QStringLiteral("/ws/2/recording/");
 
 const QByteArray kUserAgentRawHeaderKey = "User-Agent";
 
-// MusicBrainz allows only a single request per second on average
-// to avoid rate limiting.
-// See: <https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting>
-constexpr Duration kMinDurationBetweenRequests = Duration::fromMillis(1000);
-
 QString userAgentRawHeaderValue() {
     return VersionStore::applicationName() +
             QStringLiteral("/") +
@@ -142,13 +137,20 @@ void MusicBrainzRecordingsTask::doNetworkReplyFinished(
     }
 
     const auto [trackReleases, success] = musicbrainz::parseRecordings(reader);
+    QMap<QUuid, musicbrainz::TrackRelease> newTrackReleases;
     for (auto&& trackRelease : trackReleases) {
         // In case of a response with status 301 (Moved Permanently)
         // the actual recording id might differ from the requested id.
         // To avoid requesting recording ids twice we need to remember
         // all recording ids.
         m_finishedRecordingIds.insert(trackRelease.recordingId);
+        if (!m_trackReleases.contains(trackRelease.trackReleaseId)) {
+            newTrackReleases.insert(trackRelease.trackReleaseId, trackRelease);
+        }
         m_trackReleases.insert(trackRelease.trackReleaseId, trackRelease);
+    }
+    if (!newTrackReleases.isEmpty()) {
+        emit releasesFetched(newTrackReleases.values());
     }
 
     if (m_queuedRecordingIds.isEmpty()) {

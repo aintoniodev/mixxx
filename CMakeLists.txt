@@ -2222,6 +2222,7 @@ if(BUILD_TESTING)
     src/test/dbconnectionpool_test.cpp
     src/test/dbidtest.cpp
     src/test/directorydaotest.cpp
+    src/test/dlgtagfetchertest.cpp
     src/test/duration_test.cpp
     src/test/durationutiltest.cpp
     #TODO: write useful tests for refactored effects system
@@ -2318,6 +2319,14 @@ if(BUILD_TESTING)
     target_precompile_headers(mixxx-test REUSE_FROM mixxx-lib)
   endif()
   set_target_properties(mixxx-test PROPERTIES AUTOMOC ON)
+  # Needs the ui_*.h headers that AUTOUIC generates for mixxx-lib
+  get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  set_source_files_properties(
+    src/test/dlgtagfetchertest.cpp
+    PROPERTIES
+      INCLUDE_DIRECTORIES
+        "${CMAKE_CURRENT_BINARY_DIR}/mixxx-lib_autogen/include$<$<BOOL:${is_multi_config}>:_$<CONFIG>>"
+  )
   target_link_libraries(mixxx-test PRIVATE mixxx-lib mixxx-gitinfostore GTest::gtest GTest::gmock)
 
   if(BUILD_BENCH)

@@ -2,6 +2,7 @@
 
 #include <QDialog>
 #include <QList>
+#include <QSet>
 #include <future>
 
 #include "library/export/coverartcopyworker.h"
@@ -39,6 +40,9 @@ class DlgTagFetcher : public QDialog, public Ui::DlgTagFetcher {
     void previous();
 
   private slots:
+    void fetchTagReleases(
+            TrackPointer pTrack,
+            const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
     void fetchTagFinished(
             TrackPointer pTrack,
             const QList<mixxx::musicbrainz::TrackRelease>& guessedTrackReleases,
@@ -80,6 +84,11 @@ class DlgTagFetcher : public QDialog, public Ui::DlgTagFetcher {
     void getCoverArt(const QUuid& albumReleaseId, const QString& url);
     void loadCurrentTrackCover();
 
+    /// Appends rows for releases that are not listed yet. Existing
+    /// rows and the current selection remain untouched.
+    void addSuggestedTags(
+            const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
+
     void saveCheckBoxState();
 
     void loadPixmapToLabel(const QPixmap& pPixmap);
@@ -109,6 +118,10 @@ class DlgTagFetcher : public QDialog, public Ui::DlgTagFetcher {
         }
         int m_selectedTag;
         QList<mixxx::musicbrainz::TrackRelease> m_tags;
+        // Column values of all suggested rows, for deduplication
+        QSet<QStringList> m_shownTags;
+        // Why the list of suggested tags is incomplete
+        QString m_lookupError;
     };
     Data m_data;
 

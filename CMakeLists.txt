@@ -2329,6 +2329,7 @@ if(BUILD_TESTING)
   get_property(is_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
   set_source_files_properties(
     src/test/dlgtagfetchertest.cpp
+    src/test/libraryfont_test.cpp
     PROPERTIES
       INCLUDE_DIRECTORIES
         "${CMAKE_CURRENT_BINARY_DIR}/mixxx-lib_autogen/include$<$<BOOL:${is_multi_config}>:_$<CONFIG>>"

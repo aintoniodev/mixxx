@@ -134,6 +134,8 @@ class TrackDAO : public QObject, public virtual DAO, public virtual GlobalTrackC
     friend class TrackCollection;
     friend class TrackAnalysisScheduler;
     FRIEND_TEST(TrackDAOTest, markTrackLocationsAsVerifiedRecoversPresentFilesOnly);
+    FRIEND_TEST(TrackDAOTest, verifyRemainingTracksEmitsAllChangedTracks);
+    FRIEND_TEST(TrackDAOTest, verifyRemainingTracksCanceled);
 
     QString findLastTimeAddedToHistory(TrackId trackId) const;
 

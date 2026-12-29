@@ -1,9 +1,12 @@
 #include <gtest/gtest.h>
 
 #include <QtDebug>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <random>
+#include <vector>
 
 #include "audio/types.h"
 #include "track/beats.h"
@@ -633,6 +636,118 @@ TEST(BeatsTest, IteratorFromFloorUndershoot) {
     const auto it = beats.iteratorFrom(position);
     EXPECT_GE(it->value(), position.value());
     EXPECT_LT(std::prev(it)->value(), position.value());
+}
+
+/// Compares `iteratorFrom` with a walk over all beats from `kMargin` beats
+/// before the first marker to `kMargin` beats after the last marker.
+void expectIteratorFromMatchesLinearSearch(const Beats& beats) {
+    constexpr int kMargin = 3;
+    constexpr double kMax = std::numeric_limits<double>::max();
+    const int numBeats = beats.clastmarker() - beats.cfirstmarker();
+    std::vector<Beats::ConstIterator> candidates;
+    for (int i = -kMargin; i < numBeats + kMargin; ++i) {
+        candidates.push_back(beats.cfirstmarker() + i);
+    }
+
+    // Skip the first candidate, because the beat before it is not a candidate.
+    for (std::size_t i = 1; i + 1 < candidates.size(); ++i) {
+        const double beat = candidates[i]->value();
+        const double nextBeat = candidates[i + 1]->value();
+        for (const double position : {beat,
+                     std::nextafter(beat, -kMax),
+                     std::nextafter(beat, kMax),
+                     beat - 0.5,
+                     beat + 0.5,
+                     beat + (nextBeat - beat) * 0.3,
+                     beat + (nextBeat - beat) / 2}) {
+            const auto expected = std::find_if(candidates.cbegin(),
+                    candidates.cend(),
+                    [position](const Beats::ConstIterator& it) {
+                        return it->value() >= position;
+                    });
+            ASSERT_NE(candidates.cend(), expected);
+            const auto actual = beats.iteratorFrom(audio::FramePos(position));
+            ASSERT_EQ(*expected, actual)
+                    << "position " << position << ", expected beat at "
+                    << (*expected)->value() << ", got " << actual->value();
+            ASSERT_EQ((*expected)->value(), actual->value());
+        }
+    }
+}
+
+TEST(BeatsTest, IteratorFromMatchesLinearSearch) {
+    expectIteratorFromMatchesLinearSearch(kConstTempoBeats);
+    expectIteratorFromMatchesLinearSearch(kNonConstTempoBeats);
+
+    std::mt19937 generator(1);
+    const auto random = [&generator](int min, int max) {
+        return min + static_cast<int>(generator() % (max - min + 1));
+    };
+    for (int i = 0; i < 300; ++i) {
+        SCOPED_TRACE(i);
+        const int numMarkers = random(0, 12);
+        // Every third map has only sections with a single beat
+        const int maxSectionBeats = i % 3 == 0 ? 1 : random(1, 40);
+        // Also cover maps far away from the start of the track, where the
+        // resolution of a frame position is lower
+        auto position = audio::FramePos(i % 5 == 0 ? random(-2000000000, 2000000000)
+                                                   : random(-50000, 50000));
+        std::vector<BeatMarker> markers;
+        for (int j = 0; j < numMarkers; ++j) {
+            const int sectionBeats = random(1, maxSectionBeats);
+            markers.emplace_back(position, sectionBeats);
+            position += sectionBeats * random(5000, 60000) + random(0, sectionBeats);
+        }
+        expectIteratorFromMatchesLinearSearch(Beats(markers,
+                position,
+                Bpm(random(600, 2000) / 10.0),
+                audio::SampleRate(i % 2 == 0 ? 44100 : 48000),
+                QString()));
+        if (HasFatalFailure()) {
+            return;
+        }
+    }
+}
+
+TEST(BeatsTest, IteratorFromWithEmptySections) {
+    // Markers may share a position, e.g. if beats less than a frame apart have
+    // been rounded down. The first matching beat needs to be found.
+    const auto emptyInTheMiddle = Beats(
+            std::vector<BeatMarker>{
+                    BeatMarker{audio::FramePos(0), 2},
+                    BeatMarker{audio::FramePos(1000), 3},
+                    BeatMarker{audio::FramePos(1000), 1},
+                    BeatMarker{audio::FramePos(1000), 4},
+            },
+            audio::FramePos(3000),
+            kBpm,
+            kSampleRate,
+            QString());
+    expectIteratorFromMatchesLinearSearch(emptyInTheMiddle);
+    EXPECT_EQ(emptyInTheMiddle.cfirstmarker() + 2,
+            emptyInTheMiddle.iteratorFrom(audio::FramePos(1000)));
+    EXPECT_EQ(emptyInTheMiddle.cfirstmarker() + 7,
+            emptyInTheMiddle.iteratorFrom(audio::FramePos(1000.25)));
+
+    const auto emptyAtTheEnd = Beats(
+            std::vector<BeatMarker>{
+                    BeatMarker{audio::FramePos(0), 2},
+                    BeatMarker{audio::FramePos(1000), 3},
+            },
+            audio::FramePos(1000),
+            kBpm,
+            kSampleRate,
+            QString());
+    expectIteratorFromMatchesLinearSearch(emptyAtTheEnd);
+    EXPECT_EQ(emptyAtTheEnd.cfirstmarker() + 2,
+            emptyAtTheEnd.iteratorFrom(audio::FramePos(1000)));
+}
+
+TEST(BeatsTest, IteratorFromOutOfRange) {
+    for (const Beats* pBeats : {&kConstTempoBeats, &kNonConstTempoBeats}) {
+        EXPECT_EQ(pBeats->cbegin(), pBeats->iteratorFrom(audio::FramePos(-1e300)));
+        EXPECT_EQ(pBeats->cend(), pBeats->iteratorFrom(audio::FramePos(1e300)));
+    }
 }
 
 } // namespace

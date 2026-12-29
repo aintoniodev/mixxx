@@ -9,6 +9,7 @@
 #include "musicbrainz/web/musicbrainzrecordingstask.h"
 #include "track/track_decl.h"
 #include "util/parented_ptr.h"
+#include "util/performancetimer.h"
 
 class TagFetcher : public QObject {
     Q_OBJECT
@@ -23,8 +24,18 @@ class TagFetcher : public QObject {
             QObject* parent = nullptr);
     ~TagFetcher() override = default;
 
+    /// Starts to look up the metadata of a track. A pending lookup is
+    /// discarded, pending cover art requests are not affected.
     void startFetch(
             TrackPointer pTrack);
+
+    bool isFetching() const {
+        return m_pTrack != nullptr;
+    }
+
+    /// Discards the pending lookup and all pending cover art requests
+    /// without emitting any signals.
+    void terminate();
 
     // This is called from dlgTagFetcher.
     // This starts the initial task for to find the cover art links
@@ -45,6 +56,11 @@ class TagFetcher : public QObject {
     void cancel();
 
   signals:
+    /// Releases that arrived while the lookup is still running.
+    /// resultAvailable() reports them again if the lookup succeeds.
+    void releasesFetched(
+            TrackPointer pTrack,
+            const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
     void resultAvailable(
             TrackPointer pTrack,
             const QList<mixxx::musicbrainz::TrackRelease>& guessedTrackReleases,
@@ -78,6 +94,8 @@ class TagFetcher : public QObject {
             const QString& errorString,
             const mixxx::network::WebResponseWithContent& responseWithContent);
 
+    void slotMusicBrainzTaskReleasesFetched(
+            const QList<mixxx::musicbrainz::TrackRelease>& trackReleases);
     void slotMusicBrainzTaskSucceeded(
             const QList<mixxx::musicbrainz::TrackRelease>& guessedTrackReleases);
     void slotMusicBrainzTaskFailed(
@@ -113,7 +131,8 @@ class TagFetcher : public QObject {
             const mixxx::network::WebResponseWithContent& responseWithContent);
 
   private:
-    void terminate();
+    void terminateLookup();
+    void discardCoverArtFetch();
 
     QNetworkAccessManager m_network;
 
@@ -126,6 +145,8 @@ class TagFetcher : public QObject {
     parented_ptr<mixxx::CoverArtArchiveLinksTask> m_pCoverArtArchiveLinksTask;
 
     parented_ptr<mixxx::CoverArtArchiveImageTask> m_pCoverArtArchiveImageTask;
+
+    PerformanceTimer m_lastMusicBrainzTaskTerminatedAt;
 
     TrackPointer m_pTrack;
 };

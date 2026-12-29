@@ -173,6 +173,7 @@ void DlgTagFetcher::init() {
     connect(btnRetry, &QPushButton::clicked, this, &DlgTagFetcher::retry);
     connect(tags, &QTreeWidget::currentItemChanged, this, &DlgTagFetcher::tagSelected);
 
+    connect(&m_tagFetcher, &TagFetcher::releasesFetched, this, &DlgTagFetcher::fetchTagReleases);
     connect(&m_tagFetcher, &TagFetcher::resultAvailable, this, &DlgTagFetcher::fetchTagFinished);
     connect(&m_tagFetcher,
             &TagFetcher::fetchProgress,
@@ -246,6 +247,8 @@ void DlgTagFetcher::slotPrev() {
 }
 
 void DlgTagFetcher::loadTrack(const TrackPointer& pTrack) {
+    m_tagFetcher.terminate();
+
     tags->clear();
     m_data = Data();
     if (m_pTrack) {
@@ -264,6 +267,7 @@ void DlgTagFetcher::loadTrack(const TrackPointer& pTrack) {
     checkBoxTags->setDisabled(true);
     checkBoxCover->setDisabled(true);
     statusMessage->setVisible(false);
+    statusMessage->clear();
 
     m_pTrack = pTrack;
     if (!m_pTrack) {
@@ -432,10 +436,12 @@ void DlgTagFetcher::applyCover() {
 }
 
 void DlgTagFetcher::retry() {
+    // Rows from previous attempts are kept together with the selection
     btnRetry->setDisabled(true);
-    btnApply->setDisabled(true);
-    checkBoxTags->setDisabled(true);
-    checkBoxCover->setDisabled(true);
+    m_data.m_lookupError.clear();
+    statusMessage->setVisible(false);
+    statusMessage->clear();
+    loadingProgressBar->setVisible(true);
     loadingProgressBar->setValue(kMinimumValueOfQProgressBar);
     loadingProgressBar->setToolTip(QString());
     m_tagFetcher.startFetch(m_pTrack);
@@ -482,6 +488,49 @@ void DlgTagFetcher::setPercentOfEachRecordings(int totalRecordingsFound) {
     m_percentForOneRecording = kPercentLeftForRecordingsFound / totalRecordingsFound;
 }
 
+void DlgTagFetcher::addSuggestedTags(
+        const QList<mixxx::musicbrainz::TrackRelease>& trackReleases) {
+    const bool isFirstSuggestion = m_data.m_tags.isEmpty();
+    bool added = false;
+    for (const auto& trackRelease : trackReleases) {
+        const auto columnValues = trackReleaseColumnValues(trackRelease);
+        // Add fetched tag into TreeItemWidget, if it is not added before
+        if (m_data.m_shownTags.contains(columnValues)) {
+            continue;
+        }
+        if (m_data.m_tags.isEmpty()) {
+            addDivider(tr("Suggested tags"), tags);
+        }
+        m_data.m_shownTags.insert(columnValues);
+        addTagRow(columnValues, m_data.m_tags.size(), tags);
+        m_data.m_tags.append(trackRelease);
+        added = true;
+    }
+    if (!added) {
+        return;
+    }
+
+    for (int i = 0; i < tags->model()->columnCount(); i++) {
+        const int oldWidth = tags->columnWidth(i);
+        tags->resizeColumnToContents(i);
+        int sectionSize = (tags->columnWidth(i) + 10);
+        // Don't shrink columns while the user is looking at them
+        if (!isFirstSuggestion) {
+            sectionSize = std::max(oldWidth, sectionSize);
+        }
+        tags->header()->resizeSection(i, sectionSize);
+    }
+}
+
+void DlgTagFetcher::fetchTagReleases(
+        TrackPointer pTrack,
+        const QList<mixxx::musicbrainz::TrackRelease>& trackReleases) {
+    VERIFY_OR_DEBUG_ASSERT(pTrack == m_pTrack) {
+        return;
+    }
+    addSuggestedTags(trackReleases);
+}
+
 void DlgTagFetcher::fetchTagFinished(
         TrackPointer pTrack,
         const QList<mixxx::musicbrainz::TrackRelease>& guessedTrackReleases,
@@ -489,48 +538,20 @@ void DlgTagFetcher::fetchTagFinished(
     VERIFY_OR_DEBUG_ASSERT(pTrack == m_pTrack) {
         return;
     }
-    m_data.m_tags = guessedTrackReleases;
-    if (guessedTrackReleases.size() == 0) {
+    addSuggestedTags(guessedTrackReleases);
+    if (m_data.m_tags.isEmpty()) {
         loadingProgressBar->setValue(kMaximumValueOfQProgressBar);
         loadingProgressBar->setFormat(whyEmptyMessage);
         return;
-    } else {
-        btnApply->setDisabled(true);
-        btnRetry->setDisabled(true);
-        checkBoxTags->setDisabled(true);
-        checkBoxCover->setDisabled(true);
-        loadingProgressBar->setVisible(false);
-        statusMessage->setVisible(true);
-
-        VERIFY_OR_DEBUG_ASSERT(m_pTrack) {
-            return;
-        }
-
-        addDivider(tr("Suggested tags"), tags);
-        {
-            int trackIndex = 0;
-            QSet<QStringList> allColumnValues; // deduplication
-            for (const auto& trackRelease : std::as_const(m_data.m_tags)) {
-                const auto columnValues = trackReleaseColumnValues(trackRelease);
-                // Add fetched tag into TreeItemWidget, if it is not added before
-                if (!allColumnValues.contains(columnValues)) {
-                    allColumnValues.insert(columnValues);
-                    addTagRow(columnValues, trackIndex, tags);
-                }
-                ++trackIndex;
-            }
-        }
-
-        for (int i = 0; i < tags->model()->columnCount(); i++) {
-            tags->resizeColumnToContents(i);
-            int sectionSize = (tags->columnWidth(i) + 10);
-            tags->header()->resizeSection(i, sectionSize);
-        }
     }
 
-    statusMessage->setText(tr("The results are ready to be applied"));
-
-    // qDebug() << "number of tags = " << guessedTrackReleases.size();
+    btnRetry->setDisabled(true);
+    loadingProgressBar->setVisible(false);
+    statusMessage->setVisible(true);
+    // Don't replace a message about the selected or applied tags
+    if (statusMessage->text().isEmpty()) {
+        statusMessage->setText(tr("The results are ready to be applied"));
+    }
 }
 
 void DlgTagFetcher::slotNetworkResult(
@@ -539,6 +560,20 @@ void DlgTagFetcher::slotNetworkResult(
         const QString& message,
         int code) {
     const QString cantConnect = tr("Can't connect to %1: %2").arg(app, message);
+    qWarning() << "Error while fetching track metadata!"
+               << "Service:" << app
+               << "HTTP Status:" << httpError
+               << "Code:" << code
+               << "Server message:" << message;
+    if (m_tagFetcher.isFetching()) {
+        // A cover art request failed while the lookup is still running
+        statusMessage->setText(cantConnect);
+        statusMessage->setVisible(true);
+        return;
+    }
+    if (app == QStringLiteral("AcoustID") || app == QStringLiteral("MusicBrainz")) {
+        m_data.m_lookupError = cantConnect;
+    }
     const QFontMetrics metrics(loadingProgressBar->font());
     const QString elidedCantConnect = metrics.elidedText(
             cantConnect,
@@ -548,11 +583,7 @@ void DlgTagFetcher::slotNetworkResult(
     if (cantConnect != elidedCantConnect) {
         loadingProgressBar->setToolTip(cantConnect);
     }
-    qWarning() << "Error while fetching track metadata!"
-               << "Service:" << app
-               << "HTTP Status:" << httpError
-               << "Code:" << code
-               << "Server message:" << message;
+    loadingProgressBar->setVisible(true);
     btnRetry->setEnabled(true);
     loadingProgressBar->setValue(kMaximumValueOfQProgressBar);
     return;
@@ -596,10 +627,14 @@ void DlgTagFetcher::tagSelected() {
     }
 
     statusMessage->setVisible(false);
+    statusMessage->clear();
 
-    loadingProgressBar->setFormat(tr("Looking for cover art"));
-    loadingProgressBar->setValue(kPercentForCoverArtLinksTask);
-    loadingProgressBar->setVisible(true);
+    // The progress bar belongs to the lookup while it is running
+    if (!m_tagFetcher.isFetching()) {
+        loadingProgressBar->setFormat(tr("Looking for cover art"));
+        loadingProgressBar->setValue(kPercentForCoverArtLinksTask);
+        loadingProgressBar->setVisible(true);
+    }
 
     m_tagFetcher.startFetchCoverArtLinks(selectedTagAlbumId);
 }
@@ -669,8 +704,10 @@ void DlgTagFetcher::loadPixmapToLabel(const QPixmap& pixmap) {
     coverInfo.type = CoverInfo::NONE;
     coverInfo.source = CoverInfo::USER_SELECTED;
 
-    loadingProgressBar->setVisible(false);
-    statusMessage->clear();
+    if (!m_tagFetcher.isFetching()) {
+        loadingProgressBar->setVisible(false);
+    }
+    statusMessage->setText(m_data.m_lookupError);
     statusMessage->setVisible(true);
 
     m_pWFetchedCoverArtLabel->setCoverInfoAndPixmap(coverInfo, pixmap);
@@ -679,13 +716,17 @@ void DlgTagFetcher::loadPixmapToLabel(const QPixmap& pixmap) {
 }
 
 void DlgTagFetcher::getCoverArt(const QUuid& albumReleaseId, const QString& url) {
-    loadingProgressBar->setFormat(tr("Cover art found, receiving image."));
-    loadingProgressBar->setValue(kPercentForCoverArtImageTask);
+    if (!m_tagFetcher.isFetching()) {
+        loadingProgressBar->setFormat(tr("Cover art found, receiving image."));
+        loadingProgressBar->setValue(kPercentForCoverArtImageTask);
+    }
     m_tagFetcher.startFetchCoverArtImage(albumReleaseId, url);
 }
 
 void DlgTagFetcher::slotCoverArtLinkNotFound() {
-    loadingProgressBar->setVisible(false);
+    if (!m_tagFetcher.isFetching()) {
+        loadingProgressBar->setVisible(false);
+    }
     statusMessage->setText(tr("Cover Art is not available for selected metadata"));
     statusMessage->setVisible(true);
     checkBoxCover->setDisabled(true);

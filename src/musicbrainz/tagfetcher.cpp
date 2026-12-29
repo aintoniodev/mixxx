@@ -2,6 +2,7 @@
 
 #include <QFuture>
 #include <QtConcurrentRun>
+#include <algorithm>
 
 #include "moc_tagfetcher.cpp"
 #include "musicbrainz/chromaprinter.h"
@@ -32,7 +33,7 @@ TagFetcher::TagFetcher(QObject* parent)
 void TagFetcher::startFetch(
         TrackPointer pTrack) {
     DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
-    terminate();
+    terminateLookup();
 
     m_pTrack = pTrack;
 
@@ -73,6 +74,11 @@ void TagFetcher::cancel() {
 }
 
 void TagFetcher::terminate() {
+    terminateLookup();
+    discardCoverArtFetch();
+}
+
+void TagFetcher::terminateLookup() {
     DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
     m_pTrack.reset();
 
@@ -89,8 +95,12 @@ void TagFetcher::terminate() {
         m_pMusicBrainzTask->disconnect(this);
         m_pMusicBrainzTask->deleteLater();
         m_pMusicBrainzTask = nullptr;
+        m_lastMusicBrainzTaskTerminatedAt.start();
     }
+}
 
+void TagFetcher::discardCoverArtFetch() {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
     if (m_pCoverArtArchiveImageTask) {
         m_pCoverArtArchiveImageTask->disconnect(this);
         m_pCoverArtArchiveImageTask->deleteLater();
@@ -114,8 +124,11 @@ void TagFetcher::slotFingerprintReady() {
     DEBUG_ASSERT(m_fingerprintWatcher.isFinished());
     const QString fingerprint = m_fingerprintWatcher.result();
     if (fingerprint.isEmpty()) {
+        auto pTrack = std::move(m_pTrack);
+        terminateLookup();
+
         emit resultAvailable(
-                m_pTrack,
+                std::move(pTrack),
                 {},
                 tr("Reading track for fingerprinting failed."));
         return;
@@ -162,7 +175,7 @@ void TagFetcher::slotAcoustIdTaskSucceeded(
 
     if (recordingIds.isEmpty()) {
         auto pTrack = std::move(m_pTrack);
-        terminate();
+        terminateLookup();
 
         emit resultAvailable(
                 std::move(pTrack),
@@ -179,6 +192,10 @@ void TagFetcher::slotAcoustIdTaskSucceeded(
             &m_network,
             std::move(recordingIds),
             this);
+    connect(m_pMusicBrainzTask,
+            &mixxx::MusicBrainzRecordingsTask::releasesFetched,
+            this,
+            &TagFetcher::slotMusicBrainzTaskReleasesFetched);
     connect(m_pMusicBrainzTask,
             &mixxx::MusicBrainzRecordingsTask::succeeded,
             this,
@@ -199,8 +216,22 @@ void TagFetcher::slotAcoustIdTaskSucceeded(
             &mixxx::MusicBrainzRecordingsTask::currentRecordingFetchedFromMusicBrainz,
             this,
             &TagFetcher::currentRecordingFetchedFromMusicBrainz);
+
+    // The task only delays its own subsequent requests. Also keep the
+    // distance to the last request of a preceding lookup.
+    int delayMillis = 0;
+    if (m_lastMusicBrainzTaskTerminatedAt.running()) {
+        constexpr auto kMinDuration =
+                mixxx::MusicBrainzRecordingsTask::kMinDurationBetweenRequests;
+        delayMillis = static_cast<int>(
+                (kMinDuration -
+                        std::min(kMinDuration,
+                                m_lastMusicBrainzTaskTerminatedAt.elapsed()))
+                        .toIntegerMillis());
+    }
     m_pMusicBrainzTask->invokeStart(
-            kMusicBrainzTimeoutMillis);
+            kMusicBrainzTimeoutMillis,
+            delayMillis);
 }
 
 void TagFetcher::slotAcoustIdTaskFailed(
@@ -210,7 +241,7 @@ void TagFetcher::slotAcoustIdTaskFailed(
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 
     emit networkError(
             response.statusCode(),
@@ -225,7 +256,7 @@ void TagFetcher::slotAcoustIdTaskAborted() {
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 }
 
 void TagFetcher::slotAcoustIdTaskNetworkError(
@@ -237,7 +268,7 @@ void TagFetcher::slotAcoustIdTaskNetworkError(
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 
     emit networkError(
             responseWithContent.statusCode(),
@@ -252,7 +283,7 @@ void TagFetcher::slotMusicBrainzTaskAborted() {
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 }
 
 void TagFetcher::slotMusicBrainzTaskNetworkError(
@@ -264,7 +295,7 @@ void TagFetcher::slotMusicBrainzTaskNetworkError(
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 
     emit networkError(
             responseWithContent.statusCode(),
@@ -282,13 +313,23 @@ void TagFetcher::slotMusicBrainzTaskFailed(
         // stray call from an already aborted try
         return;
     }
-    terminate();
+    terminateLookup();
 
     emit networkError(
             response.statusCode(),
             "MusicBrainz",
             errorMessage,
             errorCode);
+}
+
+void TagFetcher::slotMusicBrainzTaskReleasesFetched(
+        const QList<mixxx::musicbrainz::TrackRelease>& trackReleases) {
+    DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
+    if (m_pMusicBrainzTask.get() != sender()) {
+        // stray call from an already aborted try
+        return;
+    }
+    emit releasesFetched(m_pTrack, trackReleases);
 }
 
 void TagFetcher::slotMusicBrainzTaskSucceeded(
@@ -299,7 +340,7 @@ void TagFetcher::slotMusicBrainzTaskSucceeded(
         return;
     }
     auto pTrack = m_pTrack;
-    terminate();
+    terminateLookup();
 
     if (guessedTrackReleases.empty()) {
         emit resultAvailable(
@@ -319,7 +360,7 @@ void TagFetcher::startFetchCoverArtLinks(
     // In here the progress message can be handled better.
     // emit fetchProgress(tr("Finding Possible Cover Arts on Cover Art Archive"));
     DEBUG_ASSERT_QOBJECT_THREAD_AFFINITY(this);
-    terminate();
+    discardCoverArtFetch();
 
     m_pCoverArtArchiveLinksTask = make_parented<mixxx::CoverArtArchiveLinksTask>(
             &m_network,
@@ -354,7 +395,7 @@ void TagFetcher::slotCoverArtArchiveLinksTaskAborted() {
         return;
     }
 
-    terminate();
+    discardCoverArtFetch();
 }
 
 void TagFetcher::slotCoverArtArchiveLinksTaskNetworkError(
@@ -372,7 +413,7 @@ void TagFetcher::slotCoverArtArchiveLinksTaskNetworkError(
     }
 
     emit coverArtLinkNotFound();
-    terminate();
+    discardCoverArtFetch();
 }
 
 void TagFetcher::slotCoverArtArchiveLinksTaskFailed(
@@ -383,7 +424,7 @@ void TagFetcher::slotCoverArtArchiveLinksTaskFailed(
         return;
     }
 
-    terminate();
+    discardCoverArtFetch();
 
     emit networkError(
             response.statusCode(),
@@ -400,8 +441,7 @@ void TagFetcher::slotCoverArtArchiveLinksTaskSucceeded(const QUuid& albumRelease
         return;
     }
 
-    auto pTrack = std::move(m_pTrack);
-    terminate();
+    discardCoverArtFetch();
 
     emit coverArtArchiveLinksAvailable(std::move(albumReleaseId),
             std::move(allUrls));
@@ -443,8 +483,7 @@ void TagFetcher::slotCoverArtArchiveImageTaskSucceeded(const QUuid& albumRelease
         return;
     }
 
-    auto pTrack = std::move(m_pTrack);
-    terminate();
+    discardCoverArtFetch();
 
     emit coverArtImageFetchAvailable(std::move(albumReleaseId),
             coverArtBytes);
@@ -457,7 +496,7 @@ void TagFetcher::slotCoverArtArchiveImageTaskAborted() {
         return;
     }
 
-    terminate();
+    discardCoverArtFetch();
 }
 
 void TagFetcher::slotCoverArtArchiveImageTaskFailed(
@@ -470,7 +509,7 @@ void TagFetcher::slotCoverArtArchiveImageTaskFailed(
         return;
     }
 
-    terminate();
+    discardCoverArtFetch();
 
     emit networkError(
             response.statusCode(),
@@ -490,7 +529,7 @@ void TagFetcher::slotCoverArtArchiveImageTaskNetworkError(
         return;
     }
 
-    terminate();
+    discardCoverArtFetch();
 
     emit networkError(
             mixxx::network::kHttpStatusCodeInvalid,

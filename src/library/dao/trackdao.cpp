@@ -1897,6 +1897,14 @@ namespace {
         }
         return matchLength;
     }
+
+    // A newly added track that might replace a missing track
+    struct MovedTrackCandidate {
+        TrackId trackId;
+        DbId locationId;
+        QString location;
+        double duration;
+    };
     } // namespace
 
 // Look for moved files. Look for files that have been marked as
@@ -1921,21 +1929,6 @@ bool TrackDAO::detectMovedTracks(
         return true;
     }
 
-    // Query possible successors
-    // NOTE: Successors are identified by filename and duration (in seconds).
-    // Since duration is stored as double-precision floating-point and since it
-    // is sometimes truncated to nearest integer, tolerance of 1 second is used.
-    QSqlQuery newTrackQuery(m_database);
-    newTrackQuery.prepare(QString(
-            "SELECT library.id as track_id, track_locations.id as location_id, "
-            "track_locations.location "
-            "FROM library INNER JOIN track_locations ON library.location=track_locations.id "
-            "WHERE track_locations.location IN (%1) AND "
-            "filename=:filename AND "
-            "ABS(duration - :duration) < 1 AND "
-            "fs_deleted=0").arg(
-                    SqlStringFormatter::formatList(m_database, addedTracks)));
-
     // Query tracks, where we need a successor for
     QSqlQuery oldTrackQuery(m_database);
     oldTrackQuery.prepare(
@@ -1954,9 +1947,47 @@ bool TrackDAO::detectMovedTracks(
     const int oldLocationColumn = oldTrackQueryRecord.indexOf("location");
     const int filenameColumn = oldTrackQueryRecord.indexOf("filename");
     const int durationColumn = oldTrackQueryRecord.indexOf("duration");
+    if (!oldTrackQuery.next()) {
+        // No missing tracks
+        return true;
+    }
+
+    // Query possible successors only once and look them up by filename
+    QSqlQuery newTrackQuery(m_database);
+    newTrackQuery.setForwardOnly(true);
+    newTrackQuery.prepare(QString(
+            "SELECT library.id as track_id, track_locations.id as location_id, "
+            "track_locations.location, filename, duration "
+            "FROM library INNER JOIN track_locations ON library.location=track_locations.id "
+            "WHERE track_locations.location IN (%1) AND "
+            "duration IS NOT NULL AND "
+            "fs_deleted=0")
+                    .arg(SqlStringFormatter::formatList(m_database, addedTracks)));
+    if (!newTrackQuery.exec()) {
+        LOG_FAILED_QUERY(newTrackQuery);
+        DEBUG_ASSERT(!"Failed query");
+        return false;
+    }
+    const QSqlRecord newTrackQueryRecord = newTrackQuery.record();
+    const int newTrackIdColumn = newTrackQueryRecord.indexOf("track_id");
+    const int newTrackLocationIdColumn = newTrackQueryRecord.indexOf("location_id");
+    const int newTrackLocationColumn = newTrackQueryRecord.indexOf("location");
+    const int newTrackFilenameColumn = newTrackQueryRecord.indexOf("filename");
+    const int newTrackDurationColumn = newTrackQueryRecord.indexOf("duration");
+    QMultiHash<QString, MovedTrackCandidate> candidatesByFilename;
+    while (newTrackQuery.next()) {
+        candidatesByFilename.insert(
+                newTrackQuery.value(newTrackFilenameColumn).toString(),
+                MovedTrackCandidate{
+                        TrackId(newTrackQuery.value(newTrackIdColumn)),
+                        DbId(newTrackQuery.value(newTrackLocationIdColumn)),
+                        newTrackQuery.value(newTrackLocationColumn).toString(),
+                        newTrackQuery.value(newTrackDurationColumn).toDouble()});
+    }
+    newTrackQuery.finish();
 
     // For each track that's been "deleted" on disk...
-    while (oldTrackQuery.next()) {
+    do {
         if (*pCancel) {
             return false;
         }
@@ -1970,23 +2001,24 @@ bool TrackDAO::detectMovedTracks(
                 << "Looking for substitute of missing track location"
                 << oldTrackLocation;
 
-        newTrackQuery.bindValue(":filename", filename);
-        newTrackQuery.bindValue(":duration", duration);
-        if (!newTrackQuery.exec()) {
-            LOG_FAILED_QUERY(newTrackQuery);
-            DEBUG_ASSERT(!"Failed query");
-            continue;
-        }
-        const auto newTrackIdColumn = newTrackQuery.record().indexOf("track_id");
-        const auto newTrackLocationIdColumn = newTrackQuery.record().indexOf("location_id");
-        const auto newTrackLocationColumn = newTrackQuery.record().indexOf("location");
+        // NOTE: Successors are identified by filename and duration (in seconds).
+        // Since duration is stored as double-precision floating-point and since it
+        // is sometimes truncated to nearest integer, tolerance of 1 second is used.
+        // The candidate that shares the longest path suffix with the missing track
+        // wins. If multiple candidates share it, the one with the lowest track id
+        // wins.
         int newTrackLocationSuffixMatch = 0;
         TrackId newTrackId;
         DbId newTrackLocationId;
         QString newTrackLocation;
-        while (newTrackQuery.next()) {
-            const auto nextTrackLocation =
-                    newTrackQuery.value(newTrackLocationColumn).toString();
+        auto newTrack = candidatesByFilename.end();
+        for (auto it = candidatesByFilename.find(filename);
+                it != candidatesByFilename.end() && it.key() == filename;
+                ++it) {
+            if (std::abs(it->duration - duration) >= 1) {
+                continue;
+            }
+            const auto& nextTrackLocation = it->location;
             VERIFY_OR_DEBUG_ASSERT(nextTrackLocation != oldTrackLocation) {
                 continue;
             }
@@ -1996,11 +2028,14 @@ bool TrackDAO::detectMovedTracks(
             const auto nextSuffixMatch =
                     matchStringSuffix(nextTrackLocation, oldTrackLocation);
             DEBUG_ASSERT(nextSuffixMatch >= filename.length());
-            if (newTrackLocationSuffixMatch < nextSuffixMatch) {
+            if (newTrackLocationSuffixMatch < nextSuffixMatch ||
+                    (newTrackLocationSuffixMatch == nextSuffixMatch &&
+                            it->trackId < newTrackId)) {
                 newTrackLocationSuffixMatch = nextSuffixMatch;
-                newTrackId = TrackId(newTrackQuery.value(newTrackIdColumn));
-                newTrackLocationId = DbId(newTrackQuery.value(newTrackLocationIdColumn));
+                newTrackId = it->trackId;
+                newTrackLocationId = it->locationId;
                 newTrackLocation = nextTrackLocation;
+                newTrack = it;
             }
         }
         if (newTrackLocation.isEmpty()) {
@@ -2061,9 +2096,14 @@ bool TrackDAO::detectMovedTracks(
             query.prepare("UPDATE library SET location=:newloc WHERE id=:oldid");
             query.bindValue(":newloc", newTrackLocationId.toVariant());
             query.bindValue(":oldid", relocatedTrack.updatedTrackRef().getId().toVariant());
-            if (!query.exec()) {
+            if (query.exec()) {
+                // The new location now belongs to the existing track. It remains
+                // a candidate for the remaining missing tracks.
+                newTrack->trackId = relocatedTrack.updatedTrackRef().getId();
+            } else {
                 LOG_FAILED_QUERY(query);
                 DEBUG_ASSERT(!"Failed query");
+                candidatesByFilename.erase(newTrack);
             }
         }
 
@@ -2081,7 +2121,7 @@ bool TrackDAO::detectMovedTracks(
         if (pRelocatedTracks) {
             pRelocatedTracks->append(std::move(relocatedTrack));
         }
-    }
+    } while (oldTrackQuery.next());
     return true;
 }
 
